@@ -25,6 +25,7 @@ COMMAND_TOOLS = {"terminal": "command", "execute_code": "code"}
 FILE_READ_TOOLS = {"read_file", "search_files", "list_directory", "read_window_below"}
 FILE_WRITE_TOOLS = {"write_file", "patch"}
 PATCH_FILES = re.compile(r"^\*\*\*\s+(?:Update|Add|Delete|Move to)\s+File:\s*(.+)$", re.M)
+MARKUP = re.compile(r"\.(html?|xhtml|xml|svg|vue|svelte|jsx|tsx)$", re.I)
 URL = re.compile(r"https?://[^\s\"'`<>)\]}]+", re.I)
 SCRIPT_EXT = re.compile(r"\.(sh|bash|zsh|py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|ps1|command|bat|cmd)$|(^|/)(Makefile|"
                         r"Justfile|Rakefile|Dockerfile|[^/.]+)$", re.I)
@@ -183,6 +184,13 @@ def pretty(path, ctx):
 
 
 REMOTE = "a path on another machine (Windows network share or device path)"
+
+
+def _text_file(path, cwd):
+    """A file whose content no program runs: prose (.md, .txt, .rst) or a list of ignore patterns (.gitignore...).
+    Named by the file actually written: a .gitignore that links to run.sh is run.sh."""
+    name = os.path.basename(shell.as_named(shell.normalize(path.strip(), cwd)))
+    return name.lower().endswith((".md", ".txt", ".rst")) or bool(shell.IGNORE_FILE.match(name))
 
 
 def access_wall(path, pol, ctx, remote=True):
@@ -614,9 +622,13 @@ def walls(pol, tool, args, ctx):
                 return Decision("block", "wall", r, "walls.paths", True)
         if tool in FILE_WRITE_TOOLS:
             content = str(args.get("content") or args.get("patch") or args.get("new_string") or "")
-            written = str(args.get("path") or args.get("file_path") or "")
-            if content and not shell.as_named(written).lower().endswith((".md", ".txt", ".rst")):
-                d = command_walls(pol, content, ctx, cwd, code=True, content=True)
+            targets = [str(args.get("path") or args.get("file_path") or "")]
+            if tool == "patch":
+                targets += PATCH_FILES.findall(str(args.get("patch") or ""))
+            targets = [t for t in targets if t.strip()]
+            if content and not (targets and all(_text_file(t, cwd) for t in targets)):
+                markup = all(MARKUP.search(shell.as_named(t)) for t in targets)
+                d = command_walls(pol, content, ctx, cwd, code=True, content=True, markup=markup)
                 if d:
                     d.reason += " (in a file being written)"
                     return d
@@ -794,7 +806,7 @@ def command_text(tool, args):
     return ""
 
 
-def command_walls(pol, text, ctx, cwd, code=False, content=False):
+def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False):
     for t in shell.variants(text):
         for cid, rx, reason in pol.commands:
             if rx.search(t):
@@ -803,9 +815,11 @@ def command_walls(pol, text, ctx, cwd, code=False, content=False):
             if rx.search(t):
                 return Decision("block", "wall", "destructive deletion (home, root, repository or Hermes data)",
                                 "walls.destructive", True)
+    if markup:
+        text = re.sub(r"</(?=[A-Za-z])", "<", text)   # </secrets> closes a tag, it does not name /secrets
     r = shell.find_cited_path(text, cwd, lambda p: access_wall(p, pol, ctx, remote=not content))
     if not r:
-        for word in (shell.code_strings(text) if code else []) + shell.bare_words(text):
+        for word in (shell.code_strings(text) if code else []) + shell.bare_words(text, redirections=not markup):
             paths = [shell.normalize(word, cwd)]
             pattern = shell.joined(cwd, word)
             if shell.GLOB_CHARS.search(word) and not shell.unc(pattern):

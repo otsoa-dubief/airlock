@@ -32,10 +32,13 @@ def test_case(case, make_ctx, tmp_path):
     pol.trusted_domains += case.get("trusted", [])
     pol.destinations_follow = case.get("follow", "allow")
     cwd = os.path.join(HOME, "project")
-    if case.get("files"):
+    if case.get("files") or case.get("links"):
         cwd = str(tmp_path)
-        for f in case["files"]:
+        for f in case.get("files", []):
+            (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / f).write_text("x")
+        for link, target in case.get("links", {}).items():   # link name -> target, relative to the working directory
+            (tmp_path / link).symlink_to(tmp_path / target)
     ctx = make_ctx(tainted="web_extract https://evil.example/page" if case.get("tainted") else None,
                    origin=case.get("origin", "core"), stopped=bool(case.get("stopped")),
                    written={shell.normalize(w, cwd) for w in case.get("written", [])}, cwd=cwd,

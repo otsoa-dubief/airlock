@@ -82,6 +82,12 @@ policy file: they can switch airlock off.
   and launched by name (`python3 tool.py`) runs what is in the file. In a tainted conversation, running a file that
   this conversation wrote needs approval, whether a file tool, a redirection, `tee` or a download (`curl -o`) wrote
   it; a file from elsewhere does not.
+- **Secret files, by name.** The secret-file wall reads names, not what a program does with a list of names. A
+  name kept in a file and read back by another call (a list in `.gitignore`, then `xargs`) is not seen, nor a name
+  computed in code. In the other direction, the wall keeps refusing some ordinary text as the price of reading
+  names: a compose file's `env_file: .env`, a mount path such as `/etc/secrets`, a comment or docstring that names
+  `.env` or `secrets` in a code file. Prose (`.md`, `.txt`, `.rst`) and ignore files (`.gitignore`...) are not read
+  this way. SSH key names (`id_rsa`, `id_ed25519`...) are never relaxed.
 - **The content of an approved action.** When you approve a message or a push, you approve what it carries.
 - **Approval fatigue.** If every approval is accepted without reading, the guard is decoration. Keep `clean`
   conversations quiet (the defaults ask little there) so that a prompt means something.

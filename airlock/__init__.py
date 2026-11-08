@@ -795,7 +795,7 @@ def post_tool_call(tool_name="", args=None, result=None, **kwargs):
             with _lock:
                 S.pages[session] = (_documents(result) or [rules.guards.hostname(str(args.get("url") or ""))])[0]
         if tool_name in rules.FILE_WRITE_TOOLS:
-            paths = [args.get("path"), args.get("file_path")] + rules.PATCH_FILES.findall(str(args.get("patch") or ""))
+            paths = [args.get("path"), args.get("file_path")] + rules.patch_files(args.get("patch"))
             with _lock:
                 S.written.setdefault(session, set()).update(
                     rules.shell.normalize(p, ctx.cwd) for p in paths if p)

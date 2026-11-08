@@ -561,8 +561,9 @@ _PY_NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _PY_ALIAS = rf"{_PY_NAME}(?:\s+as\s+[A-Za-z_]\w*)?"
 # A Python import statement names modules, never files (import secrets, from secrets import token_hex). Removed only
 # from Python code (execute_code, a .py file being written, python -c's code), never from a shell command, where
-# "import" is ImageMagick writing a screenshot to the file it names.
-PY_IMPORT = re.compile(rf"(?:^|(?<=[;\n'\"])|(?<=\s-c\s))[ \t]*(?:import\s+{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*|"
+# "import" is ImageMagick writing a screenshot to the file it names. Kept when the working directory holds a module of
+# that name (secrets/ or secrets.py): Python imports it before the standard one, and that reads the file.
+PY_IMPORT = re.compile(rf"(?:^|(?<=;)|(?<=\s-c\s))[ \t]*(?:import\s+{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*|"
                        rf"from\s+\.*{_PY_NAME}\s+import\s+(?:\*|\(?\s*{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*\s*,?\s*\)?))"
                        rf"[ \t]*(?=$|[;\n'\"])", re.M)
 PYTHON = re.compile(r"python[\d.]*")
@@ -583,16 +584,25 @@ GREP_VALUE_FLAGS = ("--include=", "--exclude=", "--exclude-dir=", "--color=", "-
 GIT_UNTRACK_FLAGS = {"--cached", "-r", "-q", "--quiet", "-f", "--force", "--ignore-unmatch", "-n", "--dry-run", "--"}
 
 # Something in the command that could make "echo", "grep" or "git" another program, or move git's files.
-_RENAMED_PROGRAM = re.compile(r"\b(alias|enable|hash|function|unalias|source|eval|export)\b|(?:^|[;&|(\n])\s*\.\s|"
-                              r"\w\s*\(\s*\)|\bPATH=|\bBASH_ENV=|\bENV=|\bGIT_\w*=")
+_RENAMED_PROGRAM = re.compile(r"\b(alias|enable|hash|function|unalias|source|eval|export|declare|typeset|readonly|"
+                              r"local|builtin|command|exec)\b|\bset\s+-\w*a|(?:^|[\s;&|({!])\.\s|\w\s*\(\s*\)|"
+                              r"\bPATH=|\bBASH_ENV=|\bENV=|\bGIT_\w*=|\bGREP_\w*=|\bRIPGREP_\w*=")
 
 
-def _grep_pattern(line, text):
+@functools.lru_cache(maxsize=256)
+def renamed(text: str) -> bool:
+    """True if something in the command could make a program another one (a function, alias, source, environment):
+    computed once per text, the text can be long."""
+    return bool(_RENAMED_PROGRAM.search(text or ""))
+
+
+def _grep_pattern(line, text, cwd):
     """The pattern word of a plain grep/rg/ag call written as the line's first word, None when it cannot be told
-    apart from a file."""
+    apart from a file. It must name nothing in the working directory: then even a grep made into another program
+    (a function exported by an earlier call, GREP_OPTIONS) has nothing to read under that name."""
     m = re.match(r"\s*(\S+)", line)
     w = words(line)
-    if not m or not w or m.group(1) not in GREP_PROGRAMS or w[0] != m.group(1) or _RENAMED_PROGRAM.search(text):
+    if not m or not w or m.group(1) not in GREP_PROGRAMS or w[0] != m.group(1) or renamed(text):
         return None
     operands, options_done = [], False
     for a in w[1:]:
@@ -605,13 +615,15 @@ def _grep_pattern(line, text):
                 return None
         elif not set(a[1:]) <= GREP_SHORT_FLAGS:
             return None
-    return operands[0] if operands else None
+    if not operands or not cwd or re.search(r"[*?\[{}~]", operands[0]) or re.search(r"\b(cd|pushd|popd)\b", text):
+        return None
+    return None if os.path.lexists(joined(cwd, operands[0])) else operands[0]
 
 
 def git_untrack(line, text) -> bool:
     """True for a plain ``git rm --cached <paths>`` written as the line's first word: no prefix or variable (an
     index elsewhere), no global option (-C, -c, --git-dir...), no --pathspec-from-file (it reads a file)."""
-    if not re.match(r"\s*git\s+rm\s", line or "") or _RENAMED_PROGRAM.search(text or ""):
+    if not re.match(r"\s*git\s+rm\s", line or "") or renamed(text or ""):
         return False
     w = words(line)
     if not w or w[:2] != ["git", "rm"]:
@@ -631,7 +643,7 @@ def echo_to_ignore_file(text: str) -> bool:
     """True for one plain ``echo .env >> .gitignore`` (or printf): text written to a list of patterns, read by no
     one here. Nothing else on the line: no pipe, substitution, sequence, variable, or way to rename the program."""
     t = text or ""
-    if re.search(r"[$`|;&()\n\\]", t) or _RENAMED_PROGRAM.search(t):
+    if re.search(r"[$`|;&()\n\\]", t) or renamed(t):
         return False
     m = re.fullmatch(r"\s*(echo|printf)\s+([^<>]*?)\s*>>?\s*([^\s<>]+)\s*", t)
     if not m:
@@ -657,11 +669,32 @@ def _quoted(line):
                 i += 1
         elif c == "\\":
             i += 1
+        elif c == "#" and (i == 0 or line[i - 1] in " \t\n;&|("):
+            end = line.find("\n", i)
+            i = n if end < 0 else end                            # a comment: its quotes open nothing
+            continue
         elif c in "'\"":
             quote = c
             out[i] = 1
         i += 1
     return out
+
+
+def _drop_imports(line, cwd):
+    def repl(m):
+        stmt = m.group(0).strip()
+        if stmt.startswith("from"):
+            if re.match(r"from\s+\.", stmt):
+                return m.group(0)                                # a relative import is a local file
+            names = [re.match(r"from\s+([A-Za-z_]\w*)", stmt).group(1)]
+        else:
+            names = [part.split()[0].split(".")[0] for part in stmt[len("import"):].split(",") if part.split()]
+        if not cwd or any(os.path.lexists(joined(cwd, n)) or os.path.lexists(joined(cwd, n + ".py")) for n in names):
+            return m.group(0)
+        if re.search(r"\.(json|ya?ml|env|pem|key|p12|pfx|txt|toml|ini|cfg|conf)\b", stmt, re.I):
+            return m.group(0)                                    # "import secrets.json" names a file, not a module
+        return " "
+    return PY_IMPORT.sub(repl, line)
 
 
 def _python_code(t):
@@ -674,14 +707,15 @@ def _python_code(t):
     return out
 
 
-def bare_words(text: str, redirections: bool = True, python: bool = False) -> list:
+def bare_words(text: str, redirections: bool = True, python: bool = False, cwd=None, untrack: bool = True) -> list:
     """Words of every simple command that could name a file relative to the working directory (``cat .env``,
     ``--file=config/credentials.json``, ``cat < .env``), including commands inside $(...), sh -c and find -exec.
     redirections: read input redirections (a command, a shell script being written; not code, where < compares).
-    python: the text is Python code (execute_code, a .py file being written).
+    python: the text is Python code (execute_code, a .py file being written). cwd: where names are looked up.
+    untrack=False keeps the words of git rm --cached and echo >> .gitignore (the caller asks for approval then).
     Left out: a Python import statement in Python code, grep's pattern, the paths of ``git rm --cached``, and a lone
     ``echo ... >> .gitignore`` (see the functions above)."""
-    if echo_to_ignore_file(text):
+    if untrack and echo_to_ignore_file(text):
         return []
     if redirections:                       # a < that the shell reads, outside quotes in the text as written
         quoted = _quoted(text or "")
@@ -699,11 +733,11 @@ def bare_words(text: str, redirections: bool = True, python: bool = False) -> li
                         out.setdefault(m.group(1), True)
             first = (words(line) or [""])[0] if not python else ""
             if python or line in py_code or (PYTHON.fullmatch(os.path.basename(first)) and " -c " in line):
-                line = PY_IMPORT.sub(" ", line)
-            if git_untrack(line, text):
+                line = _drop_imports(line, cwd)
+            if untrack and git_untrack(line, text):
                 continue
             w = words(line)
-            pattern = _grep_pattern(line, text) if w is not None else None
+            pattern = _grep_pattern(line, text, cwd) if w is not None else None
             for k, a in enumerate(w if w is not None else line.split()):
                 if pattern is not None and a == pattern and k == w.index(pattern):
                     continue
@@ -765,14 +799,14 @@ PATH_WRITE_METHOD = re.compile(r"\.\s*(write_text|write_bytes|unlink|touch|renam
 TEMP_TARGET = re.compile(r"^[\"']?(/tmp/|/private/tmp/|/var/folders/|\$TMPDIR)")
 
 
-def writes_protected(text: str, protected) -> bool:
+def writes_protected(text: str, protected, untrack: bool = True) -> bool:
     """True if a command writes, moves or deletes a target for which ``protected(raw_target_text)`` is true.
     ``protected`` receives raw text (a word, a code argument list), and must decide by matching it. Reading,
     searching, running or copying a protected file elsewhere stays allowed."""
     if not text:
         return False
     for t in variants(text):
-        if _writes_shell(t, protected) or writes_protected_code(t, protected):
+        if _writes_shell(t, protected, untrack) or writes_protected_code(t, protected):
             return True
     return False
 
@@ -875,7 +909,7 @@ def _guarded(target, protected):
     return bool(target) and not TEMP_TARGET.match(target) and protected(target)
 
 
-def _writes_shell(text, protected):
+def _writes_shell(text, protected, untrack=True):
     for seg in segments(text):
         dest = extraction_target(seg)
         if dest is not None and (_guarded(dest, protected) or _holds_protected(dest, protected)):
@@ -891,7 +925,7 @@ def _writes_shell(text, protected):
             continue
         if any(_guarded(t, protected) for t in redirect_targets(seg)):
             return True
-        if IN_PLACE.search(seg) or (GIT_WRITE.search(seg) and not git_untrack(seg, text)):
+        if IN_PLACE.search(seg) or (GIT_WRITE.search(seg) and not (untrack and git_untrack(seg, text))):
             return True
         w = command_words(seg) or []
         v = os.path.basename(w[0]) if w else ""

@@ -24,7 +24,26 @@ ORDER = {"allow": 0, "log": 1, "approve": 2, "block": 3}
 COMMAND_TOOLS = {"terminal": "command", "execute_code": "code"}
 FILE_READ_TOOLS = {"read_file", "search_files", "list_directory", "read_window_below"}
 FILE_WRITE_TOOLS = {"write_file", "patch"}
-PATCH_FILES = re.compile(r"^\*\*\*\s+(?:Update|Add|Delete|Move to)\s+File:\s*(.+)$", re.M)
+# The files a V4A patch touches, read as Hermes reads them (tools/patch_parser.py): "***" then any spaces, at the
+# start of a line, and a move names both files ("*** Move File: a -> b"). "*** Move to:" is the older form.
+_PATCH_FILE = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$")
+_PATCH_MOVE = re.compile(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$")
+_PATCH_MOVE_OLD = re.compile(r"^\*\*\*\s*Move\s+to(?:\s+File)?:\s*(.+)$")
+
+
+def patch_files(patch):
+    """Every path a patch names, as Hermes's parser would apply it."""
+    out = []
+    for line in str(patch or "").split("\n"):
+        line = line.removesuffix("\r")
+        m = _PATCH_FILE.match(line) or _PATCH_MOVE_OLD.match(line)
+        if m:
+            out.append(m.group(1).strip())
+            continue
+        m = _PATCH_MOVE.match(line)
+        if m:
+            out += [m.group(1).strip(), m.group(2).strip()]
+    return [p for p in out if p]
 # A shell script being written: its input redirections read files when it runs. A name with no extension counts.
 SHELL_SCRIPT = re.compile(r"\.(sh|bash|zsh|ksh|command)$|^(makefile|justfile|dockerfile|[^.]+)$")
 MARKUP = re.compile(r"\.(html?|xhtml|xml|svg|vue|svelte|jsx|tsx)$", re.I)
@@ -623,7 +642,7 @@ def walls(pol, tool, args, ctx):
     if tool in FILE_READ_TOOLS or tool in FILE_WRITE_TOOLS:
         paths = [args.get("path"), args.get("file_path"), args.get("dir"), args.get("directory")]
         if tool == "patch":
-            paths += PATCH_FILES.findall(str(args.get("patch") or ""))
+            paths += patch_files(args.get("patch"))
         for p in paths:
             if not p:
                 continue
@@ -635,7 +654,7 @@ def walls(pol, tool, args, ctx):
             content = str(args.get("content") or args.get("patch") or args.get("new_string") or "")
             targets = [str(args.get("path") or args.get("file_path") or "")]
             if tool == "patch":
-                targets += PATCH_FILES.findall(str(args.get("patch") or ""))
+                targets += patch_files(args.get("patch"))
             targets = [t for t in targets if t.strip()]
             if content and not (targets and all(_text_file(t, cwd) for t in targets)):
                 names = [_written_name(t, cwd) for t in targets]
@@ -834,20 +853,36 @@ def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False, 
         text = re.sub(r"</([A-Za-z][\w:.-]*)\s*>", r"<\1>", text)   # </secrets> closes a tag, it names no /secrets
     r = shell.find_cited_path(text, cwd, lambda p: access_wall(p, pol, ctx, remote=not content))
     if not r:
-        for word in (shell.code_strings(text) if code else []) + shell.bare_words(text, redirections=redirections, python=python):
-            paths = [shell.normalize(word, cwd)]
-            pattern = shell.joined(cwd, word)
-            if shell.GLOB_CHARS.search(word) and not shell.unc(pattern):
-                paths += [shell.real(p) for p in itertools.islice(glob.iglob(pattern), 200)]
-            r = next((x for x in (access_wall(p, pol, ctx, remote=not content) for p in paths) if x), None)
-            if r:
-                break
+        r = _words_wall(pol, ctx, cwd, content, (shell.code_strings(text) if code else []) +
+                        shell.bare_words(text, redirections=redirections, python=python, cwd=cwd))
     if r:
         return Decision("block", "wall", r, "walls.paths", True)
     protected = _protected_matcher(pol, ctx, cwd)
     if shell.writes_protected(text, protected):
         return Decision("block", "wall", "writes a guard, configuration, startup or protected file "
                                          "(read is fine, writing is the owner's job)", "walls.write", True)
+    # git rm --cached .env and echo .env >> .gitignore name a secret file without opening it. Not allowed outright:
+    # a program can be renamed out of sight (a function exported by an earlier call), so the owner says yes.
+    if not (shell.echo_to_ignore_file(text) or "--cached" in text):
+        return None
+    strict = shell.bare_words(text, redirections=redirections, python=python, cwd=cwd, untrack=False)
+    r = _words_wall(pol, ctx, cwd, content, strict) or (
+        "writes a protected file" if shell.writes_protected(text, protected, untrack=False) else None)
+    if r:
+        return Decision("approve", "secret_name", f"{r}, in git rm --cached or echo to an ignore file: approve if that "
+                                                  "is all it does", "walls.paths.untrack")
+    return None
+
+
+def _words_wall(pol, ctx, cwd, content, words):
+    for word in words:
+        paths = [shell.normalize(word, cwd)]
+        pattern = shell.joined(cwd, word)
+        if shell.GLOB_CHARS.search(word) and not shell.unc(pattern):
+            paths += [shell.real(p) for p in itertools.islice(glob.iglob(pattern), 200)]
+        r = next((x for x in (access_wall(p, pol, ctx, remote=not content) for p in paths) if x), None)
+        if r:
+            return r
     return None
 
 
@@ -910,7 +945,7 @@ def categories(pol, tool, args, ctx):
     if pol.persistence_paths:
         hit = None
         if tool in FILE_WRITE_TOOLS:
-            for p in [args.get("path"), args.get("file_path")] + PATCH_FILES.findall(str(args.get("patch") or "")):
+            for p in [args.get("path"), args.get("file_path")] + patch_files(args.get("patch")):
                 n = shell.normalize(p, ctx.cwd) if p else ""
                 if n and (any(under(n, r) for r in pol.persistence_paths) or GIT_HOOKS.search(n)):
                     hit = pretty(n, ctx)

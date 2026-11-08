@@ -2,6 +2,10 @@
 
 ## 0.3.1 — 2026-11-08
 
+- Patch headers read as Hermes reads them: Hermes applies `***Add File: <path>` with no space after `***`, and moves
+  as `*** Move File: a -> b`; airlock expected a space and `Move to`, so such a patch could write a startup file or
+  a protected path unseen. Every file a patch names, both ends of a move included, now goes through the walls.
+  Found in review of this release.
 - False match fixed: a file being written that joins a name with Python's path operator (`tmp_path /
   '.env.example'`, `Path(d) / "id_rsa.sample"`) hit the secret-file wall. The closing quote stayed on the name, so
   the template exception (`.example`, `.sample`, `.template`...) no longer applied. Real secret names joined the same
@@ -11,18 +15,22 @@
   review of the fix above.
 - Input redirections read: `cat < .env`, `cat <.env`, `while read ...; done < .env` and `<>` read the file, and the
   wall now sees a relative name there (an absolute or `~` path was already seen). Read in commands and in shell
-  scripts being written, outside quotes; not in code, where `<` compares (`Vec<Secret>`, `Promise<Secrets>`).
+  scripts being written, outside quotes (a quote in a comment opens nothing); not in code, where `<` compares
+  (`Vec<Secret>`, `Promise<Secrets>`).
 - Fewer false matches of the secret-file wall, each narrow and paired with the cases that must stay walled:
   - a Python import statement names a module: `import secrets`, `from secrets import token_hex`, in Python code
     only (`execute_code`, a `.py` file being written, `python3 -c`). In a shell command `import` is a program that
-    writes the file it names, so `import secrets.json` stays walled;
-  - grep's pattern is not a file: `grep -rn secrets src/`, `rg -i secrets`, only when grep is the first word and every
-    option, wherever it stands, is a known flag without a value of its own (`grep .env -e KEY` reads `.env`);
-  - `git rm --cached <path>` only untracks the file: allowed when written exactly so, with no prefix, variable or
-    global option (`GIT_INDEX_FILE=...`, `-C`, `-c`) and no `--pathspec-from-file`; `git rm .env` and
-    `git add .env` stay walled;
-  - one plain `echo .env >> .gitignore` (or `printf`, into any `.*ignore` file), alone on the line: no pipe,
-    substitution, sequence, variable, function or `source`, and the program written exactly `echo` or `printf`;
+    writes the file it names, so `import secrets.json` stays walled. A local module of that name (`secrets/`,
+    `secrets.py`) is a file: Python imports it first;
+  - grep's pattern is not a file when it names nothing in the working directory: `grep -rn secrets src/`,
+    `rg -i secrets`. Only when grep is the first word, every option, wherever it stands, is a known flag without a
+    value of its own (`grep .env -e KEY` reads `.env`), and nothing on the line could make grep another program
+    (a function, `source`, `declare -x`, `GREP_OPTIONS`) or change folder;
+  - `git rm --cached .env` and one plain `echo .env >> .gitignore` (or `printf`, into any `.*ignore` file) are no
+    longer refused: they ask for approval. They name a secret file without opening it, but a program can be renamed
+    out of sight (a function exported by an earlier call), so the owner says yes. Only when written exactly so: no
+    prefix, variable or global option before `git rm` (`GIT_INDEX_FILE=...`, `-C`, `-c`), no
+    `--pathspec-from-file`, nothing else on an `echo` line. `git rm .env` and `git add .env` stay walled;
   - ignore files being written (`.gitignore`, `.dockerignore`...) are not read as code, like `.md`, `.txt` and `.rst`.
     The name is the file actually written (a `.gitignore` or `page.html` that links to `run.sh` is `run.sh`), and a
     `patch` is free only when every file it touches is such a file (a patch on `notes.md` that adds `run.sh` was

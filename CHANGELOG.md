@@ -6,6 +6,11 @@
   '.env.example'`, `Path(d) / "id_rsa.sample"`) hit the secret-file wall. The closing quote stayed on the name, so
   the template exception (`.example`, `.sample`, `.template`...) no longer applied. Real secret names joined the same
   way (`Path.cwd() / '.env'`, `Path.home() / '.ssh' / 'id_ed25519'`) are still walled. Reported in #3.
+- Home folder named through the module fixed: `pathlib.Path.home()` (or an alias, `pl.Path.home()`) was not read as
+  the home folder, so code reaching `~/.aws/credentials` or writing `~/.bashrc` that way was not walled. Found in
+  review of the fix above.
+- Templates written by the shell: `echo 'API_KEY=' > .env.example` and `touch config/.env.sample` were refused as a
+  write to a secret file, while `write_file` allowed them. The template exception now applies to both.
 
 ## 0.3.0 — 2026-10-29
 

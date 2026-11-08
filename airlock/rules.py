@@ -236,9 +236,13 @@ def _protected_matcher(pol, ctx, cwd):
     roots = pol.write_only + pol.read_write
     seen_raw, seen_path = {}, {}
 
+    def secret_name(p):
+        # The same exception as access_wall: writing .env.example is not writing a secret.
+        return any(rx.search(p) for rx in pol.secret_files) and not any(rx.search(p) for rx in pol.secret_except)
+
     def path_protected(c):
         if c not in seen_path:
-            seen_path[c] = any(any(under(p, r) for r in roots) or any(rx.search(p) for rx in pol.secret_files) or
+            seen_path[c] = any(any(under(p, r) for r in roots) or secret_name(p) or
                                bool(pol.isolate_profiles and ctx.hermes_root and
                                     access_wall(p, pol, ctx) == "another Hermes profile's data")
                                for p in shell.twins(shell.normalize(c, cwd), cwd))

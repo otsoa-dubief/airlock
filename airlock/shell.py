@@ -277,7 +277,7 @@ def fold(text: str) -> str:
     empty quotes. Used to find a protected path written in pieces."""
     t = text or ""
     t = re.sub(r"__import__\(\s*[\"']os[\"']\s*\)", "os", t)
-    t = re.sub(r"Path\.home\(\)|(os\.)?path\.expanduser\(\s*[\"']~/?[\"']\s*\)|"
+    t = re.sub(r"(?:\b[A-Za-z_]\w*\.)*Path\.home\(\)|(os\.)?path\.expanduser\(\s*[\"']~/?[\"']\s*\)|"
                r"os\.environ\[\s*[\"'](HOME|USERPROFILE)[\"']\s*\]|"
                r"os\.environ\.get\(\s*[\"'](HOME|USERPROFILE)[\"']\s*\)|"
                r"(os\.)?getenv\(\s*[\"'](HOME|USERPROFILE)[\"']\s*\)|\$\{(HOME|USERPROFILE)\}|"
@@ -290,8 +290,9 @@ def fold(text: str) -> str:
                lambda m: re.sub(r"[\"']\s*,\s*[\"']", "/", re.sub(r"^\s*~\s*,\s*[\"']", "~/", m.group(2))), t)
     t = re.sub(r"[\"']\s*\+\s*[\"']", "", t)
     t = re.sub(r"(~|[\"'])\s*\)?\s*/\s*\(?\s*[\"']", lambda m: ("~" if m.group(1) == "~" else "") + "/", t)
-    # base / 'name': the closing quote goes too, or '.env.example' would read as .env.example' and lose its exception.
-    t = re.sub(r"/\s*\(?\s*([\"'])([^\"'\n]*)\1", r"/\2", t)
+    # base / 'name': the closing quote becomes a space, or '.env.example' would read as .env.example' and lose its
+    # exception; a space, not nothing, so the name stays a word of its own ([d / '.env'][0] still names .env).
+    t = re.sub(r"/\s*\(?\s*([\"'])([^\"'\n]*)\1", r"/\2 ", t)
     t = re.sub(r"/\s*\(?\s*[\"']", "/", t)
     t = re.sub(r"\"\"|''", "", t)
     return re.sub(r"\[([\w.-])\]", r"\1", t)

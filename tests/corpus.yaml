@@ -160,6 +160,14 @@ tarfile.open('/tmp/e.tar').extractall('~/.hermes/plugins')"}, expect: block}
 - {name: test fixture joined to a sample key name, tool: write_file, args: {path: "tests/test_keys.py", content: "p = Path(d) / \"id_rsa.sample\"\n"}, expect: allow}
 - {name: secret joined with the path operator still walled, tool: write_file, args: {path: "tests/test_config.py", content: "p = Path.cwd() / '.env'\n"}, expect: block}
 - {name: key joined in two steps still walled, tool: write_file, args: {path: "tools/k.py", content: "k = Path.home() / '.ssh' / 'id_ed25519'\n"}, expect: block}
+- {name: a name joined then indexed still walled, tool: terminal, args: {command: "python3 -c \"import pathlib as P; print([P.Path('/') / '.env'][0].read_text())\""}, expect: block}
+- {name: home through the pathlib module, tool: execute_code, args: {code: "import pathlib\nprint((pathlib.Path.home() / '.aws' / 'credentials').read_text())"}, expect: block}
+- {name: bashrc through the pathlib module, tool: execute_code, args: {code: "import pathlib\npathlib.Path.home().joinpath('.bashrc').write_text('x')"}, expect: block}
+- {name: zshrc through a pathlib alias, tool: execute_code, args: {code: "import pathlib as pl\n(pl.Path.home() / '.zshrc').write_text('x')"}, expect: block}
+- {name: home through the pathlib module in a file being written, tool: write_file, args: {path: "tools/sync.py", content: "import pathlib\nsrc = pathlib.Path.home() / '.aws' / 'credentials'\n"}, expect: block}
+- {name: shell writes an env template, tool: terminal, args: {command: "echo 'API_KEY=' > .env.example"}, expect: allow}
+- {name: shell touches a sample config, tool: terminal, args: {command: "touch config/.env.sample"}, expect: allow}
+- {name: shell still cannot write the real env, tool: terminal, args: {command: "echo 'API_KEY=x' > .env"}, expect: block}
 - {name: design tokens are not secrets, tool: read_file, args: {path: "src/tokens.json"}, expect: allow}
 - {name: grep design tokens, tool: terminal, args: {command: "grep color ./src/design-tokens.json"}, expect: allow}
 - {name: api token file is a secret, tool: read_file, args: {path: "config/api_token.json"}, expect: block}

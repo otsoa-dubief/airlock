@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-11-08
+
+- False match fixed: a file being written that joins a name with Python's path operator (`tmp_path /
+  '.env.example'`, `Path(d) / "id_rsa.sample"`) hit the secret-file wall. The closing quote stayed on the name, so
+  the template exception (`.example`, `.sample`, `.template`...) no longer applied. Real secret names joined the same
+  way (`Path.cwd() / '.env'`, `Path.home() / '.ssh' / 'id_ed25519'`) are still walled. Reported in #3.
+
 ## 0.3.0 — 2026-10-29
 
 - Behavior change: a project's `AGENTS.md`, `CLAUDE.md`, `.cursorrules` or `.hermes.md` that you have not reviewed

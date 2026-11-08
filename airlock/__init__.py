@@ -31,7 +31,7 @@ from . import shell
 
 logger = logging.getLogger(__name__)
 PLUGIN = "airlock"
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 AUTHOR = "Otsoa Dubief"
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.RLock()

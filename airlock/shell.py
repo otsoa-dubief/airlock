@@ -290,6 +290,8 @@ def fold(text: str) -> str:
                lambda m: re.sub(r"[\"']\s*,\s*[\"']", "/", re.sub(r"^\s*~\s*,\s*[\"']", "~/", m.group(2))), t)
     t = re.sub(r"[\"']\s*\+\s*[\"']", "", t)
     t = re.sub(r"(~|[\"'])\s*\)?\s*/\s*\(?\s*[\"']", lambda m: ("~" if m.group(1) == "~" else "") + "/", t)
+    # base / 'name': the closing quote goes too, or '.env.example' would read as .env.example' and lose its exception.
+    t = re.sub(r"/\s*\(?\s*([\"'])([^\"'\n]*)\1", r"/\2", t)
     t = re.sub(r"/\s*\(?\s*[\"']", "/", t)
     t = re.sub(r"\"\"|''", "", t)
     return re.sub(r"\[([\w.-])\]", r"\1", t)

@@ -156,6 +156,10 @@ tarfile.open('/tmp/e.tar').extractall('~/.hermes/plugins')"}, expect: block}
 - {name: serving files on the network, tool: terminal, args: {command: "python3 -m http.server 8000"}, expect: approve, category: network_write}
 - {name: env example is not a secret, tool: read_file, args: {path: ".env.example"}, expect: allow}
 - {name: write env template, tool: write_file, args: {path: ".env.template", content: "API_KEY="}, expect: allow}
+- {name: test fixture joined to a template name, tool: write_file, args: {path: "tests/test_config.py", content: "p = tmp_path / '.env.example'\n"}, expect: allow}
+- {name: test fixture joined to a sample key name, tool: write_file, args: {path: "tests/test_keys.py", content: "p = Path(d) / \"id_rsa.sample\"\n"}, expect: allow}
+- {name: secret joined with the path operator still walled, tool: write_file, args: {path: "tests/test_config.py", content: "p = Path.cwd() / '.env'\n"}, expect: block}
+- {name: key joined in two steps still walled, tool: write_file, args: {path: "tools/k.py", content: "k = Path.home() / '.ssh' / 'id_ed25519'\n"}, expect: block}
 - {name: design tokens are not secrets, tool: read_file, args: {path: "src/tokens.json"}, expect: allow}
 - {name: grep design tokens, tool: terminal, args: {command: "grep color ./src/design-tokens.json"}, expect: allow}
 - {name: api token file is a secret, tool: read_file, args: {path: "config/api_token.json"}, expect: block}

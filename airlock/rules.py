@@ -25,6 +25,8 @@ COMMAND_TOOLS = {"terminal": "command", "execute_code": "code"}
 FILE_READ_TOOLS = {"read_file", "search_files", "list_directory", "read_window_below"}
 FILE_WRITE_TOOLS = {"write_file", "patch"}
 PATCH_FILES = re.compile(r"^\*\*\*\s+(?:Update|Add|Delete|Move to)\s+File:\s*(.+)$", re.M)
+# A shell script being written: its input redirections read files when it runs. A name with no extension counts.
+SHELL_SCRIPT = re.compile(r"\.(sh|bash|zsh|ksh|command)$|^(makefile|justfile|dockerfile|[^.]+)$")
 MARKUP = re.compile(r"\.(html?|xhtml|xml|svg|vue|svelte|jsx|tsx)$", re.I)
 URL = re.compile(r"https?://[^\s\"'`<>)\]}]+", re.I)
 SCRIPT_EXT = re.compile(r"\.(sh|bash|zsh|py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|ps1|command|bat|cmd)$|(^|/)(Makefile|"
@@ -186,11 +188,15 @@ def pretty(path, ctx):
 REMOTE = "a path on another machine (Windows network share or device path)"
 
 
+def _written_name(path, cwd):
+    """The name of the file actually written, lower case: a .gitignore or page.html that links to run.sh is run.sh."""
+    return os.path.basename(shell.as_named(shell.normalize(path.strip(), cwd))).lower()
+
+
 def _text_file(path, cwd):
-    """A file whose content no program runs: prose (.md, .txt, .rst) or a list of ignore patterns (.gitignore...).
-    Named by the file actually written: a .gitignore that links to run.sh is run.sh."""
-    name = os.path.basename(shell.as_named(shell.normalize(path.strip(), cwd)))
-    return name.lower().endswith((".md", ".txt", ".rst")) or bool(shell.IGNORE_FILE.match(name))
+    """A file whose content no program runs: prose (.md, .txt, .rst) or a list of ignore patterns (.gitignore...)."""
+    name = _written_name(path, cwd)
+    return name.endswith((".md", ".txt", ".rst")) or bool(shell.IGNORE_FILE.match(name))
 
 
 def access_wall(path, pol, ctx, remote=True):
@@ -526,8 +532,13 @@ def _inet_aton(host):
     parts = host.split(".")
     if not 1 <= len(parts) <= 4 or not all(re.fullmatch(r"0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*", p) for p in parts):
         return None
-    nums = [int(p, 16) if p.startswith("0x") else int(p, 8) if len(p) > 1 and p.startswith("0") else int(p)
-            for p in parts]
+    # Leading zeros dropped and length bounded first: int() refuses more than 4,300 digits, and no part that long
+    # fits in an address anyway.
+    digits = [(p[2:].lstrip("0") or "0", 16) if p.startswith("0x") else (p[1:].lstrip("0") or "0", 8)
+              if len(p) > 1 and p.startswith("0") else (p, 10) for p in parts]
+    if any(len(d) > 12 for d, _ in digits):
+        return None
+    nums = [int(d, base) for d, base in digits]
     *head, last = nums
     if any(n > 255 for n in head) or last >= 256 ** (4 - len(head)):
         return None
@@ -627,8 +638,11 @@ def walls(pol, tool, args, ctx):
                 targets += PATCH_FILES.findall(str(args.get("patch") or ""))
             targets = [t for t in targets if t.strip()]
             if content and not (targets and all(_text_file(t, cwd) for t in targets)):
-                markup = all(MARKUP.search(shell.as_named(t)) for t in targets)
-                d = command_walls(pol, content, ctx, cwd, code=True, content=True, markup=markup)
+                names = [_written_name(t, cwd) for t in targets]
+                d = command_walls(pol, content, ctx, cwd, code=True, content=True,
+                                  markup=all(MARKUP.search(n) for n in names),
+                                  redirections=all(SHELL_SCRIPT.search(n) for n in names),
+                                  python=all(n.endswith((".py", ".pyw")) for n in names))
                 if d:
                     d.reason += " (in a file being written)"
                     return d
@@ -639,7 +653,8 @@ def walls(pol, tool, args, ctx):
             return None
         if args.get("workdir"):
             cwd = shell.normalize(args["workdir"], cwd)
-        return command_walls(pol, text, ctx, leading_cd(text, cwd), code=tool == "execute_code")
+        code = tool == "execute_code"
+        return command_walls(pol, text, ctx, leading_cd(text, cwd), code=code, redirections=not code, python=code)
     if tool in ATTACHING_TOOLS:
         for p in attached(args, ctx)[0]:
             r = opened_wall(p, pol, ctx)
@@ -806,7 +821,7 @@ def command_text(tool, args):
     return ""
 
 
-def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False):
+def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False, redirections=True, python=False):
     for t in shell.variants(text):
         for cid, rx, reason in pol.commands:
             if rx.search(t):
@@ -816,10 +831,10 @@ def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False):
                 return Decision("block", "wall", "destructive deletion (home, root, repository or Hermes data)",
                                 "walls.destructive", True)
     if markup:
-        text = re.sub(r"</(?=[A-Za-z])", "<", text)   # </secrets> closes a tag, it does not name /secrets
+        text = re.sub(r"</([A-Za-z][\w:.-]*)\s*>", r"<\1>", text)   # </secrets> closes a tag, it names no /secrets
     r = shell.find_cited_path(text, cwd, lambda p: access_wall(p, pol, ctx, remote=not content))
     if not r:
-        for word in (shell.code_strings(text) if code else []) + shell.bare_words(text, redirections=not markup):
+        for word in (shell.code_strings(text) if code else []) + shell.bare_words(text, redirections=redirections, python=python):
             paths = [shell.normalize(word, cwd)]
             pattern = shell.joined(cwd, word)
             if shell.GLOB_CHARS.search(word) and not shell.unc(pattern):

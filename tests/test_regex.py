@@ -19,3 +19,26 @@ def test_net_hosts_still_finds_hosts():
     assert rules.NET_HOSTS.findall("dig example.com") == ["example.com"]
     assert rules.NET_HOSTS.findall("nslookup -type=txt leak.evil.net") == ["leak.evil.net"]
     assert rules.NET_HOSTS.findall("dig a=b=c d.evil.com") == ["d.evil.com"]
+
+
+shell = __import__(f"{airlock.__name__}.shell", fromlist=["shell"])
+
+
+def test_031_patterns_stay_linear():
+    """Long inputs the 0.3.1 patterns once took minutes on: digits before <, a dotted name before Path.home(),
+    spaces after /, and a number too long for int()."""
+    cases = [(shell.INPUT_REDIRECTION.findall, "a" + "1" * 190_000),
+             (shell.fold, "a." * 40_000),
+             (shell.fold, "/" + " " * 40_000),
+             (shell.fold, "'" + " " * 40_000 + "/"),
+             (rules._inet_aton, "1" * 10_000),
+             (rules._inet_aton, "0" * 10_000 + "251.0.0.1"),
+             (shell.bare_words, "cat " + "'a'<" * 30_000)]
+    for fn, text in cases:
+        start = time.monotonic()
+        fn(text)
+        assert time.monotonic() - start < 1.0, (fn.__name__, text[:12])
+
+
+def test_inet_aton_leading_zeros():
+    assert str(rules._inet_aton("0" * 50 + "251.0376.0251.0376")) == "169.254.169.254"

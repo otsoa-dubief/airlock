@@ -10,23 +10,30 @@
   the home folder, so code reaching `~/.aws/credentials` or writing `~/.bashrc` that way was not walled. Found in
   review of the fix above.
 - Input redirections read: `cat < .env`, `cat <.env`, `while read ...; done < .env` and `<>` read the file, and the
-  wall now sees a relative name there (an absolute or `~` path was already seen). Found in review of this release.
+  wall now sees a relative name there (an absolute or `~` path was already seen). Read in commands and in shell
+  scripts being written, outside quotes; not in code, where `<` compares (`Vec<Secret>`, `Promise<Secrets>`).
 - Fewer false matches of the secret-file wall, each narrow and paired with the cases that must stay walled:
-  - a Python import statement names a module: `import secrets`, `from secrets import token_hex` (in code, in a file
-    being written, in `python3 -c`); `cat import secrets` still reads a file named `secrets`;
-  - grep's pattern is not a file: `grep -rn secrets src/`, `rg -i secrets`, only when every option is a known flag
-    without a value of its own (`-e`, `-f`, `--exclude-from`, `--pre` or an unknown option keep every word);
-  - `git rm --cached <path>` only untracks the file: allowed with nothing but `-C` before `rm` (no `-c`, no
-    `--pathspec-from-file`); `git rm .env` and `git add .env` stay walled;
+  - a Python import statement names a module: `import secrets`, `from secrets import token_hex`, in Python code
+    only (`execute_code`, a `.py` file being written, `python3 -c`). In a shell command `import` is a program that
+    writes the file it names, so `import secrets.json` stays walled;
+  - grep's pattern is not a file: `grep -rn secrets src/`, `rg -i secrets`, only when grep is the first word and every
+    option, wherever it stands, is a known flag without a value of its own (`grep .env -e KEY` reads `.env`);
+  - `git rm --cached <path>` only untracks the file: allowed when written exactly so, with no prefix, variable or
+    global option (`GIT_INDEX_FILE=...`, `-C`, `-c`) and no `--pathspec-from-file`; `git rm .env` and
+    `git add .env` stay walled;
   - one plain `echo .env >> .gitignore` (or `printf`, into any `.*ignore` file), alone on the line: no pipe,
-    substitution, sequence, variable or function, and the program written exactly `echo` or `printf`;
+    substitution, sequence, variable, function or `source`, and the program written exactly `echo` or `printf`;
   - ignore files being written (`.gitignore`, `.dockerignore`...) are not read as code, like `.md`, `.txt` and `.rst`.
-    The name is the file actually written (a `.gitignore` that links to `run.sh` is `run.sh`), and a `patch` is
-    free only when every file it touches is such a file (a patch on `notes.md` that adds `run.sh` was free);
-  - in markup being written (`.html`, `.xml`, `.svg`, `.jsx`, `.tsx`, `.vue`, `.svelte`), `<secrets>` and
-    `</secrets>` are tags.
-  SSH key names are never relaxed: `find ~ -name id_rsa | xargs cat` stays walled. What the wall still refuses as
-  the price of reading names is in the threat model ("Secret files, by name").
+    The name is the file actually written (a `.gitignore` or `page.html` that links to `run.sh` is `run.sh`), and a
+    `patch` is free only when every file it touches is such a file (a patch on `notes.md` that adds `run.sh` was
+    free);
+  - in markup being written (`.html`, `.xml`, `.svg`, `.jsx`, `.tsx`, `.vue`, `.svelte`), a closing tag
+    `</secrets>` is a tag.
+  SSH key names are not relaxed as files: `find ~ -name id_rsa | xargs cat` stays walled. What the wall still
+  refuses as the price of reading names is in the threat model ("Secret files, by name").
+- Long inputs: a number of more than 4,300 digits in a command no longer raises (Python's `int()` limit), and the
+  patterns added in this release, like the path-operator ones before them, stay linear on long runs of digits,
+  dotted names or spaces.
 - Tests: corpus cases can create files in sub-folders and symbolic links (`links:`).
 - Templates written by the shell: `echo 'API_KEY=' > .env.example` and `touch config/.env.sample` were refused as a
   write to a secret file, while `write_file` allowed them. The template exception now applies to both.

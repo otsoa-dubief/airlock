@@ -277,7 +277,7 @@ def fold(text: str) -> str:
     empty quotes. Used to find a protected path written in pieces."""
     t = text or ""
     t = re.sub(r"__import__\(\s*[\"']os[\"']\s*\)", "os", t)
-    t = re.sub(r"(?:\b[A-Za-z_]\w*\.)*Path\.home\(\)|(os\.)?path\.expanduser\(\s*[\"']~/?[\"']\s*\)|"
+    t = re.sub(r"(?<![\w.])(?:[A-Za-z_]\w*\.){0,4}Path\.home\(\)|(os\.)?path\.expanduser\(\s*[\"']~/?[\"']\s*\)|"
                r"os\.environ\[\s*[\"'](HOME|USERPROFILE)[\"']\s*\]|"
                r"os\.environ\.get\(\s*[\"'](HOME|USERPROFILE)[\"']\s*\)|"
                r"(os\.)?getenv\(\s*[\"'](HOME|USERPROFILE)[\"']\s*\)|\$\{(HOME|USERPROFILE)\}|"
@@ -289,11 +289,11 @@ def fold(text: str) -> str:
     t = re.sub(r"(os\.)?path\.join\(([^()\n]*)\)",
                lambda m: re.sub(r"[\"']\s*,\s*[\"']", "/", re.sub(r"^\s*~\s*,\s*[\"']", "~/", m.group(2))), t)
     t = re.sub(r"[\"']\s*\+\s*[\"']", "", t)
-    t = re.sub(r"(~|[\"'])\s*\)?\s*/\s*\(?\s*[\"']", lambda m: ("~" if m.group(1) == "~" else "") + "/", t)
+    t = re.sub(r"(~|[\"'])\s*(?:\)\s*)?/\s*(?:\(\s*)?[\"']", lambda m: ("~" if m.group(1) == "~" else "") + "/", t)
     # base / 'name': the closing quote becomes a space, or '.env.example' would read as .env.example' and lose its
     # exception; a space, not nothing, so the name stays a word of its own ([d / '.env'][0] still names .env).
-    t = re.sub(r"/\s*\(?\s*([\"'])([^\"'\n]*)\1", r"/\2 ", t)
-    t = re.sub(r"/\s*\(?\s*[\"']", "/", t)
+    t = re.sub(r"/\s*(?:\(\s*)?([\"'])([^\"'\n]*)\1", r"/\2 ", t)
+    t = re.sub(r"/\s*(?:\(\s*)?[\"']", "/", t)
     t = re.sub(r"\"\"|''", "", t)
     return re.sub(r"\[([\w.-])\]", r"\1", t)
 
@@ -551,22 +551,25 @@ def real(path) -> str:
 
 # A file the shell opens for reading: cat < .env, cat <.env, 0<.env, <> .env. Not a here-document (<<, <<<), a
 # process substitution <(...), a descriptor copy <&3, a closing tag </x> (an absolute path there is a cited path).
-INPUT_REDIRECTION = re.compile(r"(?<!<)\d*<>?(?![<(&/])\s*[\"']?([^\s;&|<>\"'()`$]+)")
+# (?<![<\d]) keeps a long run of digits linear.
+INPUT_REDIRECTION = re.compile(r"(?<![<\d])\d*<>?(?![<(&/])[ \t]*[\"']?([^\s;&|<>\"'()`$]+)")
 
 # Lists of patterns that tools read and never run: .gitignore, .dockerignore, .npmignore, .prettierignore...
 IGNORE_FILE = re.compile(r"^\.[\w-]*ignore$", re.I)
 
 _PY_NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _PY_ALIAS = rf"{_PY_NAME}(?:\s+as\s+[A-Za-z_]\w*)?"
-# A Python import statement names modules, never files (import secrets, from secrets import token_hex). Only at the
-# start of a statement (line start, after ; or a quote, or as python -c's code): in "cat import secrets" the word
-# secrets is a file.
-PY_IMPORT = re.compile(rf"(?:^|(?<=[;\n'\"])|(?<=\s-c\s))\s*(?:import\s+{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*|"
+# A Python import statement names modules, never files (import secrets, from secrets import token_hex). Removed only
+# from Python code (execute_code, a .py file being written, python -c's code), never from a shell command, where
+# "import" is ImageMagick writing a screenshot to the file it names.
+PY_IMPORT = re.compile(rf"(?:^|(?<=[;\n'\"])|(?<=\s-c\s))[ \t]*(?:import\s+{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*|"
                        rf"from\s+\.*{_PY_NAME}\s+import\s+(?:\*|\(?\s*{_PY_ALIAS}(?:\s*,\s*{_PY_ALIAS})*\s*,?\s*\)?))"
-                       rf"\s*(?=$|[;\n'\"])")
+                       rf"[ \t]*(?=$|[;\n'\"])", re.M)
+PYTHON = re.compile(r"python[\d.]*")
 
-# grep's pattern is not a file, but only when every option is a known flag without a separate value: -e, -f,
-# --file, --exclude-from, rg's --pre or --ignore-file all move or read files, and an unknown option might too.
+# grep's pattern is not a file, but only when every option, wherever it stands (GNU grep and rg take options after
+# the pattern), is a known flag without a separate value: -e, -f, --file, --exclude-from, rg's --pre or
+# --ignore-file move the pattern or read files, and an unknown option might.
 GREP_PROGRAMS = {"grep", "egrep", "fgrep", "rg", "ag"}
 GREP_SHORT_FLAGS = set("rRnilLcvwxsHhoqEFPS")
 GREP_LONG_FLAGS = {"--recursive", "--dereference-recursive", "--line-number", "--ignore-case", "--smart-case",
@@ -579,47 +582,49 @@ GREP_VALUE_FLAGS = ("--include=", "--exclude=", "--exclude-dir=", "--color=", "-
 # git rm --cached only takes a file out of the index: it neither reads nor writes the file itself.
 GIT_UNTRACK_FLAGS = {"--cached", "-r", "-q", "--quiet", "-f", "--force", "--ignore-unmatch", "-n", "--dry-run", "--"}
 
-# Something in the command that could make "echo" or "grep" another program.
-_RENAMED_PROGRAM = re.compile(r"\b(alias|enable|hash|function|unalias)\b|\w\s*\(\s*\)|\bPATH=|\bBASH_ENV=|\bENV=")
+# Something in the command that could make "echo", "grep" or "git" another program, or move git's files.
+_RENAMED_PROGRAM = re.compile(r"\b(alias|enable|hash|function|unalias|source|eval|export)\b|(?:^|[;&|(\n])\s*\.\s|"
+                              r"\w\s*\(\s*\)|\bPATH=|\bBASH_ENV=|\bENV=|\bGIT_\w*=")
 
 
-def _grep_pattern(w, text):
-    """The pattern word of a plain grep/rg/ag call, None when it cannot be told apart from a file."""
-    if not w or w[0] not in GREP_PROGRAMS or _RENAMED_PROGRAM.search(text):
+def _grep_pattern(line, text):
+    """The pattern word of a plain grep/rg/ag call written as the line's first word, None when it cannot be told
+    apart from a file."""
+    m = re.match(r"\s*(\S+)", line)
+    w = words(line)
+    if not m or not w or m.group(1) not in GREP_PROGRAMS or w[0] != m.group(1) or _RENAMED_PROGRAM.search(text):
         return None
-    for i, a in enumerate(w[1:], 1):
-        if a == "--":
-            return w[i + 1] if i + 1 < len(w) else None
-        if not a.startswith("-") or a == "-":
-            return a
-        if a.startswith("--"):
+    operands, options_done = [], False
+    for a in w[1:]:
+        if options_done or not a.startswith("-") or a == "-":
+            operands.append(a)
+        elif a == "--":
+            options_done = True
+        elif a.startswith("--"):
             if a not in GREP_LONG_FLAGS and not a.startswith(GREP_VALUE_FLAGS):
                 return None
         elif not set(a[1:]) <= GREP_SHORT_FLAGS:
             return None
-    return None
+    return operands[0] if operands else None
 
 
-def git_untrack(w) -> bool:
-    """True for a plain ``git rm --cached <paths>``: no -c (configuration can run programs), no
-    --pathspec-from-file (it reads a file), nothing but -C before the subcommand."""
-    if not w or os.path.basename(w[0]) != "git":
+def git_untrack(line, text) -> bool:
+    """True for a plain ``git rm --cached <paths>`` written as the line's first word: no prefix or variable (an
+    index elsewhere), no global option (-C, -c, --git-dir...), no --pathspec-from-file (it reads a file)."""
+    if not re.match(r"\s*git\s+rm\s", line or "") or _RENAMED_PROGRAM.search(text or ""):
         return False
-    i = 1
-    while i < len(w) and w[i].startswith("-"):
-        if w[i] == "-C" and i + 1 < len(w):
-            i += 2
-        elif w[i] == "--no-pager":
-            i += 1
-        else:
-            return False
-    if i >= len(w) or w[i] != "rm":
+    w = words(line)
+    if not w or w[:2] != ["git", "rm"]:
         return False
-    opts = [a for a in w[i + 1:] if a.startswith("-")]
-    if "--cached" not in opts:
-        return False
-    after_dashes = w[w.index("--", i) + 1:] if "--" in w[i:] else []
-    return all(a in GIT_UNTRACK_FLAGS or a in after_dashes for a in opts)
+    opts, operands_only = [], False
+    for a in w[2:]:
+        if operands_only:
+            continue
+        if a == "--":
+            operands_only = True
+        elif a.startswith("-"):
+            opts.append(a)
+    return "--cached" in opts and all(a in GIT_UNTRACK_FLAGS for a in opts)
 
 
 def echo_to_ignore_file(text: str) -> bool:
@@ -637,27 +642,68 @@ def echo_to_ignore_file(text: str) -> bool:
         bool(IGNORE_FILE.match(os.path.basename(target)))
 
 
-def bare_words(text: str, redirections: bool = True) -> list:
+def _quoted(line):
+    """For each character of the line, True when it stands inside single or double quotes, as the shell reads them.
+    One pass: the text can be long."""
+    out, quote, i, n = bytearray(len(line)), "", 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote:
+            out[i] = 1
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"' and i + 1 < n:
+                out[i + 1] = 1
+                i += 1
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+            out[i] = 1
+        i += 1
+    return out
+
+
+def _python_code(t):
+    """The code that python -c runs in each simple command of the text."""
+    out = set()
+    for seg in parse(t).segments:
+        w = command_words(seg) if seg else None
+        if w and PYTHON.fullmatch(os.path.basename(w[0])) and "-c" in w[:-1]:
+            out.add(w[w.index("-c") + 1])
+    return out
+
+
+def bare_words(text: str, redirections: bool = True, python: bool = False) -> list:
     """Words of every simple command that could name a file relative to the working directory (``cat .env``,
     ``--file=config/credentials.json``, ``cat < .env``), including commands inside $(...), sh -c and find -exec.
-    redirections=False for markup being written, where <name> is a tag.
-    Left out: a Python import statement, grep's pattern, the paths of ``git rm --cached``, and a lone
+    redirections: read input redirections (a command, a shell script being written; not code, where < compares).
+    python: the text is Python code (execute_code, a .py file being written).
+    Left out: a Python import statement in Python code, grep's pattern, the paths of ``git rm --cached``, and a lone
     ``echo ... >> .gitignore`` (see the functions above)."""
     if echo_to_ignore_file(text):
         return []
+    if redirections:                       # a < that the shell reads, outside quotes in the text as written
+        quoted = _quoted(text or "")
+        redirections = any(c == "<" and not quoted[i] for i, c in enumerate(text or ""))
     out = {}
     for t in variants(text or ""):
+        py_code = set() if python else _python_code(t)
         for line in dict.fromkeys(list(parse(t).segments) + command_views(t)):
             if not line:
                 continue
             if redirections:
+                quoted = _quoted(line)
                 for m in INPUT_REDIRECTION.finditer(line):
-                    out.setdefault(m.group(1), True)
-            line = PY_IMPORT.sub(" ", line)
-            w = words(line)
-            if w is not None and git_untrack(command_words(line)):
+                    if not quoted[m.start()]:
+                        out.setdefault(m.group(1), True)
+            first = (words(line) or [""])[0] if not python else ""
+            if python or line in py_code or (PYTHON.fullmatch(os.path.basename(first)) and " -c " in line):
+                line = PY_IMPORT.sub(" ", line)
+            if git_untrack(line, text):
                 continue
-            pattern = _grep_pattern(w, text) if w is not None else None
+            w = words(line)
+            pattern = _grep_pattern(line, text) if w is not None else None
             for k, a in enumerate(w if w is not None else line.split()):
                 if pattern is not None and a == pattern and k == w.index(pattern):
                     continue
@@ -845,7 +891,7 @@ def _writes_shell(text, protected):
             continue
         if any(_guarded(t, protected) for t in redirect_targets(seg)):
             return True
-        if IN_PLACE.search(seg) or (GIT_WRITE.search(seg) and not git_untrack(command_words(seg))):
+        if IN_PLACE.search(seg) or (GIT_WRITE.search(seg) and not git_untrack(seg, text)):
             return True
         w = command_words(seg) or []
         v = os.path.basename(w[0]) if w else ""

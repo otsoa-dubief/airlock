@@ -234,8 +234,9 @@ with the expected decision. A fix or a new rule comes with its case there.
 ## Origin
 
 airlock is the open version of the guard that runs the team of Hermes agents at
-[Taskaway](https://taskaway.fr), where we deploy Hermes agents for small businesses. The rules specific to that
-team are left out; what remains is what any Hermes install can use. Maintained by
+[Taskaway](https://www.taskaway.fr), an AI agency in Rouen, France. The rules specific to that team are left out;
+what remains is what any Hermes install can use. In French: [how we secure an AI
+agent](https://www.taskaway.fr/securite-agent-ia). Maintained by
 [Otsoa Dubief](https://www.linkedin.com/in/otsoa-dubief/).
 
 Hermes Agent is an open-source project by Nous Research. airlock is an independent plugin, not affiliated with or

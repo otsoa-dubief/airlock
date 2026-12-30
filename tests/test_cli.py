@@ -52,3 +52,11 @@ def test_log_and_policy(plugin, capsys):
     run("policy")
     out = capsys.readouterr().out
     assert "# ERROR" in out and "mode: enforce" in out
+
+
+def test_log_names_the_rule(plugin, capsys):
+    """The rule id is what a false positive report needs (#3)."""
+    plugin.hooks["pre_tool_call"](tool_name="terminal", args={"command": "cat ~/.ssh/id_rsa"}, session_id="s1")
+    capsys.readouterr()
+    run("log")
+    assert "[walls.paths]" in capsys.readouterr().out

@@ -218,6 +218,8 @@ egress:
   - {id: remote-copy, category: remote, pattern: '\b(scp|rsync)\b[^\n;&|]*\s[\w.-]+@?[\w.-]*:[^\s]*|\brsync\b[^\n;&|]*::'}
   # --- messages
   - {id: mail-cli, category: message, pattern: '(^|[\s;&|(])(mail|mailx|sendmail|msmtp|mutt|neomutt|swaks|ssmtp)\s'}
+  # himalaya: "template write|reply|forward" only print a draft; "message write|reply|forward" open it and send it
+  - {id: himalaya, category: message, pattern: '\bhimalaya\b[^\n;&|]*\s(message\s+(send|write|reply|forward)|template\s+send)\b'}
   - {id: chat-webhooks, category: message, pattern: 'hooks\.slack\.com/|discord(app)?\.com/api/webhooks/|api\.telegram\.org/bot[^/\s]+/send|graph\.facebook\.com/[^\s]*/messages|api\.twilio\.com/|outlook\.office(365)?\.com/webhook'}
   - {id: macos-send, category: message, pattern: '\bosascript\b[^\n]*(application\s+"?(Messages|Mail)"?|\bsend\b)'}
   # --- installing code into Hermes

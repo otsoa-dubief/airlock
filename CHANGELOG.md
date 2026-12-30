@@ -2,6 +2,18 @@
 
 ## 0.3.1 — 2026-11-08
 
+- Output redirections read as bash reads them. `echo x >& ~/.zshrc`, `x>&file`, `x&>file`, `a1>file` and `1<> file`
+  write a file, and airlock did not see it: a startup file or its own policy could be written that way. Found while
+  fixing the false match below; now compared with the files a real bash creates.
+- False match fixed: `2>&1`, `>&2` and `2>&-` name a descriptor, not a file called `&1`. In a protected folder, any
+  command that joined its two streams was refused as a write. Reported in #4.
+- False match fixed: the `(.*?)` of a regular expression (`python3 -c "... re.findall(r'href=\"(.*?)\"', page)"`,
+  `grep -oE`, `sed -E`, `execute_code`) was read as a wildcard, and in the home folder `.*` matches `~/.ssh`. Only a
+  quoted group with no name in it, given to a program that reads regular expressions; never when the text names a
+  shell or `glob`. `cat .*`, `bash -c 'cat .*'` and `zsh -c 'cat (.*)'` stay walled. Reported in #4.
+- Mail sent with himalaya counts as a message: `message send`, `write`, `reply`, `forward` and `template send`, the
+  form Hermes's own himalaya skill recommends. It asks for approval like `mail`, `msmtp` or `mutt`. Reported in #4.
+- `hermes airlock log` prints the rule of each decision (`[walls.paths]`), which the journal already held. Asked in #3.
 - Patch headers read as Hermes reads them: Hermes applies `***Add File: <path>` with no space after `***`, and moves
   as `*** Move File: a -> b`; airlock expected a space and `Move to`, so such a patch could write a startup file or
   a protected path unseen. Every file a patch names, both ends of a move included, now goes through the walls.

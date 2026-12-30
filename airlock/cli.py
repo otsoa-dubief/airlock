@@ -65,7 +65,8 @@ def run(args):
             rows = [r for r in rows if r.get("type") == args.type]
         for r in rows[-args.n:]:
             what = r.get("reason") or r.get("source") or r.get("choice") or ""
-            print(f"{r.get('at')}  {r.get('type'):<15} {r.get('tool') or '':<16} {what}")
+            rule = f"  [{r['rule']}]" if r.get("rule") else ""
+            print(f"{r.get('at')}  {r.get('type'):<15} {r.get('tool') or '':<16} {what}{rule}")
     elif sub in ("stop", "resume"):
         f = os.path.join(core._data_dir(), "STOP")
         if sub == "stop":

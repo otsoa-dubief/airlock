@@ -31,7 +31,7 @@ def test_case(case, make_ctx, tmp_path):
         pol.admitted_mcp.add(case["admit_mcp"])
     pol.trusted_domains += case.get("trusted", [])
     pol.destinations_follow = case.get("follow", "allow")
-    cwd = os.path.join(HOME, "project")
+    cwd = shell.real(os.path.expanduser(case.get("cwd") or "~/project"))
     if case.get("files") or case.get("links"):
         cwd = str(tmp_path)
         for f in case.get("files", []):

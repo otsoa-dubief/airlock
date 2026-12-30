@@ -754,6 +754,36 @@ def redirection_targets(text: str, depth: int = 0) -> list:
     return list(out)
 
 
+# A regular expression group around a wildcard with no name in it: (.*) (.*?) (.+?) (?:.*) (?P<x>.*).
+REGEX_GROUP = re.compile(r"\((\?:|\?P<\w+>)?\.[*+]\??\)")
+REGEX_PROGRAMS = GREP_PROGRAMS | {"sed", "gsed", "awk", "gawk", "perl", "jq"}
+# What does read a wildcard out of a quoted string: another shell, Python's glob.
+WILDCARD_READER = re.compile(r"\b(ba|z|k|da|a|fi|c|tc)?sh\b|shell|glob", re.I)
+
+
+def without_regex_groups(text: str, python: bool = False) -> str:
+    """The text with its quoted regular expression groups emptied. Once quotes are removed (variants), the (.*?) of
+    re.findall(r'href=\\"(.*?)\\"', page) looks like a wildcard, and in the home folder .* matches ~/.ssh. Only in a
+    quoted argument of a program that reads it as a regular expression, or in Python code (python=True: the
+    parentheses stand in a string there, or the code does not parse); never when the text names a shell or glob: zsh
+    and bash's extglob do read (.*) as a wildcard."""
+    if not text or not REGEX_GROUP.search(text) or WILDCARD_READER.search(text):
+        return text
+    if python:
+        return REGEX_GROUP.sub("()", text)
+    p = parse(text)
+    if p.ambiguous or p.substitution or p.heredocs:
+        return text
+    for seg in p.segments:
+        if REGEX_GROUP.search(seg):
+            w = command_words(seg) or [""]
+            program = os.path.basename(w[0])
+            if program not in REGEX_PROGRAMS and not PYTHON.fullmatch(program):
+                return text
+    quoted = _quoted(text)
+    return REGEX_GROUP.sub(lambda m: "()" if all(quoted[m.start():m.end()]) else m.group(0), text)
+
+
 def bare_words(text: str, redirections: bool = True, python: bool = False, cwd=None, untrack: bool = True) -> list:
     """Words of every simple command that could name a file relative to the working directory (``cat .env``,
     ``--file=config/credentials.json``, ``cat < .env``), including commands inside $(...), sh -c and find -exec.
@@ -874,20 +904,65 @@ def quoted_words(text: str) -> list:
         return []
 
 
+# What follows >& or <& when it names an open descriptor (2>&1) or closes one (2>&-), not a file.
+DESCRIPTOR = re.compile(r"\d+-?|-")
+
+
 def redirect_targets(segment: str) -> list:
-    """The files a command line redirects its output to, read as the shell does (quotes keep spaces)."""
-    out = REDIRECTION.findall(segment)
+    """The files a command line redirects its output to, read as the shell does (quotes keep spaces): > >> >| &> <>
+    and >& followed by a name, glued to the word before or not. >&2, 2>&1 and 2>&- name a descriptor, no file."""
+    out = REDIRECTION.findall(segment) + opened_for_writing(segment)
     try:
         raw = shlex.split(segment, posix=True)
     except ValueError:
         return out
     for i, w in enumerate(raw):
-        m = re.fullmatch(r"[\d&]?>>?\|?(.*)", w, re.S)
+        m = re.fullmatch(r"(?:\d*|&)>>?\|?(&?)(.*)", w, re.S)
         if m:
-            target = m.group(1) or (raw[i + 1] if i + 1 < len(raw) else "")
-            if target:
+            target = m.group(2) or (raw[i + 1] if i + 1 < len(raw) else "")
+            if target and not (m.group(1) and DESCRIPTOR.fullmatch(target)):
                 out.append(target)
     return out
+
+
+def opened_for_writing(segment: str) -> list:
+    """The word after each > outside quotes, quotes and backslashes removed. One pass: the text can be long."""
+    if ">" not in segment:
+        return []
+    plain, k = [not q for q in _quoted(segment)], 0         # the characters the shell reads as signs
+    while k < len(segment):
+        if segment[k] == "\\" and plain[k] and k + 1 < len(segment):
+            plain[k + 1] = False                            # \> and "\ " are letters of a word
+            k += 1
+        k += 1
+    out, i, n = [], 0, len(segment)
+    while i < n:
+        if segment[i] != ">" or not plain[i]:
+            i += 1
+            continue
+        i += 1
+        if segment[i:i + 1] == ">" and plain[i]:
+            i += 1
+        both_streams = segment[i:i + 1] == "&"
+        if segment[i:i + 1] in ("&", "|"):
+            i += 1
+        while segment[i:i + 1] in (" ", "\t") and plain[i]:
+            i += 1
+        start = i
+        while i < n and not (plain[i] and segment[i] in " \t\n;&|<>()"):
+            i += 1
+        target = _unquote_word(segment[start:i])
+        if target and not (both_streams and DESCRIPTOR.fullmatch(target)):
+            out.append(target)
+    return out
+
+
+def _unquote_word(word):
+    """One shell word without its quotes and backslashes ('f 4'f\\ 5 is f 4f 5)."""
+    try:
+        return "".join(shlex.split(word))
+    except ValueError:
+        return re.sub(r"[\"'\\]", "", word)
 
 
 WIN_SHELLS = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}

@@ -738,9 +738,6 @@ def _ran_files(words):
 
 GIT_READ_ONLY = {"--get", "--get-all", "--get-regexp", "--unset", "--unset-all", "--list", "-l", "--remove-section",
                  "--show-origin", "--name-only"}
-SHELL_REDIRECTION = re.compile(r"(?:\d+|&)?(?<![<>])>>?\|?[ \t]*([^\s;&|<>()`]+)")
-
-
 def git_alias(text):
     """Why a command line defines or runs a git alias (a command run later, or now, under another name), or None:
     git config alias.x ... (not a read or an unset), git -c alias.x=... <subcommand>."""
@@ -798,33 +795,15 @@ def _downloads(words):
     return [os.path.join(folder, f) if folder else f for f in out if f and f != "-"]
 
 
-def _word_at(text, start):
-    """The shell word that starts at `start`, quotes removed (> "run.sh" writes run.sh)."""
-    out, quote = [], None
-    for c in text[start:]:
-        if quote:
-            if c == quote:
-                quote = None
-            else:
-                out.append(c)
-        elif c in "'\"":
-            quote = c
-        elif c.isspace() or c in ";&|<>()`":
-            break
-        else:
-            out.append(c)
-    return "".join(out)
-
-
 def shell_written(text, cwd, depth=0):
     """Files a command line writes through the shell, so that running one later counts as running a file this
-    conversation wrote: redirections (> f, >> f, 1> f, &> f), tee, a download's output (curl -o f, curl -O,
+    conversation wrote: redirections (> f, >> f, 1> f, &> f, >& f), tee, a download's output (curl -o f, curl -O,
     wget), and the same inside substitutions, sh -c strings, eval and heredocs read by a shell."""
     if depth > 3 or not text:
         return []
     p, out = shell.parse(text), []
     for seg in p.segments:
-        targets = [_word_at(seg, m.start(1)) for m in SHELL_REDIRECTION.finditer(shell.unquoted(seg))]
+        targets = shell.opened_for_writing(seg)
         w = shell.command_words(seg) or []
         name = os.path.basename(w[0]) if w else ""
         if name == "tee":
@@ -864,6 +843,7 @@ def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False, 
             if rx.search(t):
                 return Decision("block", "wall", "destructive deletion (home, root, repository or Hermes data)",
                                 "walls.destructive", True)
+    text = shell.without_regex_groups(text, python=python)
     if markup:
         text = re.sub(r"</([A-Za-z][\w:.-]*)\s*>", r"<\1>", text)   # </secrets> closes a tag, it names no /secrets
     r = shell.find_cited_path(text, cwd, lambda p: access_wall(p, pol, ctx, remote=not content))

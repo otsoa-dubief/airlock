@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — 2026-11-08
+## 0.3.1 — 2026-12-30
 
 - Output redirections read as bash reads them. `echo x >& ~/.zshrc`, `x>&file`, `x&>file`, `a1>file` and `1<> file`
   write a file, and airlock did not see it: a startup file or its own policy could be written that way. Found while

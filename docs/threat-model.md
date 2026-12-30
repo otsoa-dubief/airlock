@@ -88,6 +88,11 @@ policy file: they can switch airlock off.
   names: a compose file's `env_file: .env`, a mount path such as `/etc/secrets`, a comment or docstring that names
   `.env` or `secrets` in a code file. Prose (`.md`, `.txt`, `.rst`) and ignore files (`.gitignore`...) are not read
   this way. SSH key names (`id_rsa`, `id_ed25519`...) are never relaxed.
+- **What earlier calls changed.** Hermes keeps exported variables from one terminal call to the next. A program put
+  in front of another through `PATH`, or an exported shell function, can make an ordinary command (`ls`, `grep`)
+  read any file in a later call, with no secret name in sight. airlock reads each call's text: it does not follow
+  such a change across calls, nor a bare `cd` (to the home folder) or a `cd` placed after another command. Run the
+  agent where its own keys and secrets are out of reach, not only out of name.
 - **The content of an approved action.** When you approve a message or a push, you approve what it carries.
 - **Approval fatigue.** If every approval is accepted without reading, the guard is decoration. Keep `clean`
   conversations quiet (the defaults ask little there) so that a prompt means something.

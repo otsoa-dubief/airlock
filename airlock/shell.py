@@ -571,6 +571,7 @@ PYTHON = re.compile(r"python[\d.]*")
 # grep's pattern is not a file, but only when every option, wherever it stands (GNU grep and rg take options after
 # the pattern), is a known flag without a separate value: -e, -f, --file, --exclude-from, rg's --pre or
 # --ignore-file move the pattern or read files, and an unknown option might.
+SSH_KEY_NAME = re.compile(r"(^|/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.pub)?$", re.I)   # never relaxed
 GREP_PROGRAMS = {"grep", "egrep", "fgrep", "rg", "ag"}
 GREP_SHORT_FLAGS = set("rRnilLcvwxsHhoqEFPS")
 GREP_LONG_FLAGS = {"--recursive", "--dereference-recursive", "--line-number", "--ignore-case", "--smart-case",
@@ -615,7 +616,8 @@ def _grep_pattern(line, text, cwd):
                 return None
         elif not set(a[1:]) <= GREP_SHORT_FLAGS:
             return None
-    if not operands or not cwd or re.search(r"[*?\[{}~]", operands[0]) or re.search(r"\b(cd|pushd|popd)\b", text):
+    if not operands or not cwd or re.search(r"[*?\[{}~]", operands[0]) or re.search(r"\b(cd|pushd|popd)\b", text) \
+            or SSH_KEY_NAME.search(operands[0]):
         return None
     return None if os.path.lexists(joined(cwd, operands[0])) else operands[0]
 
@@ -707,6 +709,51 @@ def _python_code(t):
     return out
 
 
+def _without_heredoc_bodies(text):
+    """The text with the bodies of here-documents left out (they are data, not commands). One pass, line by line."""
+    out, ends = [], []
+    for line in (text or "").split("\n"):
+        if ends:
+            if line.strip() == ends[0] or (line.rstrip("\r") == ends[0]):
+                ends.pop(0)
+            continue
+        out.append(line)
+        ends = [m.group(2) for m in re.finditer(r"(?<!<)<<-?[ \t]*(['\"]?)([\w.-]+)\1", line)]
+    return "\n".join(out)
+
+
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"}
+
+
+def redirection_targets(text: str, depth: int = 0) -> list:
+    """Files read through an input redirection (cat < .env), outside quotes and here-document bodies, in the
+    command and in the commands it runs (sh -c '...', $(...)). A line of a form that removed quotes (variants) is
+    read only where the text as written has a < outside quotes, so 'Map<Secret>' in a commit message stays text."""
+    body = _without_heredoc_bodies(text)
+    if "<" not in body:
+        return []
+    q = _quoted(body)
+    top = any(c == "<" and not q[i] for i, c in enumerate(body))
+    out = {}
+    if depth < 3:                          # the code a shell runs with -c is read as a command of its own
+        for seg in parse(body).segments:
+            w = command_words(seg) if seg else None
+            if w and os.path.basename(w[0]) in SHELLS and "-c" in w[:-1]:
+                out.update(dict.fromkeys(redirection_targets(w[w.index("-c") + 1], depth + 1), True))
+    # A view that only repeats a command of the text without its quotes is that command, not one it runs.
+    plain = {" ".join(words(seg) or []) for seg in parse(body).segments if seg}
+    for k, t in enumerate(variants(body)):
+        segs = parse(t).segments
+        for line in dict.fromkeys(list(segs) + command_views(t)):
+            if not line or "<" not in line or (not top and (k > 0 or line in segs or line in plain)):
+                continue
+            quoted = _quoted(line)
+            for m in INPUT_REDIRECTION.finditer(line):
+                if not quoted[m.start()]:
+                    out.setdefault(m.group(1), True)
+    return list(out)
+
+
 def bare_words(text: str, redirections: bool = True, python: bool = False, cwd=None, untrack: bool = True) -> list:
     """Words of every simple command that could name a file relative to the working directory (``cat .env``,
     ``--file=config/credentials.json``, ``cat < .env``), including commands inside $(...), sh -c and find -exec.
@@ -717,20 +764,12 @@ def bare_words(text: str, redirections: bool = True, python: bool = False, cwd=N
     ``echo ... >> .gitignore`` (see the functions above)."""
     if untrack and echo_to_ignore_file(text):
         return []
-    if redirections:                       # a < that the shell reads, outside quotes in the text as written
-        quoted = _quoted(text or "")
-        redirections = any(c == "<" and not quoted[i] for i, c in enumerate(text or ""))
-    out = {}
+    out = dict.fromkeys(redirection_targets(text) if redirections else [], True)
     for t in variants(text or ""):
         py_code = set() if python else _python_code(t)
         for line in dict.fromkeys(list(parse(t).segments) + command_views(t)):
             if not line:
                 continue
-            if redirections:
-                quoted = _quoted(line)
-                for m in INPUT_REDIRECTION.finditer(line):
-                    if not quoted[m.start()]:
-                        out.setdefault(m.group(1), True)
             first = (words(line) or [""])[0] if not python else ""
             if python or line in py_code or (PYTHON.fullmatch(os.path.basename(first)) and " -c " in line):
                 line = _drop_imports(line, cwd)

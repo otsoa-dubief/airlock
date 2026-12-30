@@ -31,6 +31,19 @@ _PATCH_MOVE = re.compile(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$")
 _PATCH_MOVE_OLD = re.compile(r"^\*\*\*\s*Move\s+to(?:\s+File)?:\s*(.+)$")
 
 
+def written_by(tool, args):
+    """What a file tool writes, and where: every content argument and every path it names. Hermes's patch reads
+    new_string or patch depending on its mode; reading all of them leaves no decoy argument to hide behind. Of a V4A
+    patch, the lines it adds are what it writes."""
+    patch = str(args.get("patch") or "")
+    added = "\n".join(ln[1:] for ln in patch.split("\n") if ln.startswith("+")) if patch_files(patch) else patch
+    content = "\n".join(c for c in (str(args.get("content") or ""), str(args.get("new_string") or ""), added) if c)
+    targets = [str(args.get(k)) for k in ("path", "file_path") if args.get(k)]
+    if tool == "patch":
+        targets += patch_files(args.get("patch"))
+    return content, [t for t in targets if t.strip()]
+
+
 def patch_files(patch):
     """Every path a patch names, as Hermes's parser would apply it."""
     out = []
@@ -44,8 +57,8 @@ def patch_files(patch):
         if m:
             out += [m.group(1).strip(), m.group(2).strip()]
     return [p for p in out if p]
-# A shell script being written: its input redirections read files when it runs. A name with no extension counts.
-SHELL_SCRIPT = re.compile(r"\.(sh|bash|zsh|ksh|command)$|^(makefile|justfile|dockerfile|[^.]+)$")
+# A shell script being written: its input redirections read files when it runs. A file that starts with #! counts.
+SHELL_SCRIPT = re.compile(r"\.(sh|bash|zsh|ksh|command)$|^(makefile|justfile|dockerfile|\.envrc)$")
 MARKUP = re.compile(r"\.(html?|xhtml|xml|svg|vue|svelte|jsx|tsx)$", re.I)
 URL = re.compile(r"https?://[^\s\"'`<>)\]}]+", re.I)
 SCRIPT_EXT = re.compile(r"\.(sh|bash|zsh|py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|ps1|command|bat|cmd)$|(^|/)(Makefile|"
@@ -264,8 +277,9 @@ def write_wall(path, pol, ctx):
     return access_wall(path, pol, ctx)
 
 
-def _protected_matcher(pol, ctx, cwd):
-    """A predicate on raw text: does it name a path the agent may not write? Used by shell.writes_protected."""
+def _protected_matcher(pol, ctx, cwd, secrets=True):
+    """A predicate on raw text: does it name a path the agent may not write? Used by shell.writes_protected.
+    secrets=False leaves secret files out (protected places, startup files and other profiles only)."""
     roots = pol.write_only + pol.read_write
     seen_raw, seen_path = {}, {}
 
@@ -275,7 +289,7 @@ def _protected_matcher(pol, ctx, cwd):
 
     def path_protected(c):
         if c not in seen_path:
-            seen_path[c] = any(any(under(p, r) for r in roots) or secret_name(p) or
+            seen_path[c] = any(any(under(p, r) for r in roots) or (secrets and secret_name(p)) or
                                bool(pol.isolate_profiles and ctx.hermes_root and
                                     access_wall(p, pol, ctx) == "another Hermes profile's data")
                                for p in shell.twins(shell.normalize(c, cwd), cwd))
@@ -643,6 +657,10 @@ def walls(pol, tool, args, ctx):
         paths = [args.get("path"), args.get("file_path"), args.get("dir"), args.get("directory")]
         if tool == "patch":
             paths += patch_files(args.get("patch"))
+        if tool == "search_files" and args.get("file_glob"):
+            # rg --glob: the files it searches are named by the glob, anywhere under the path (secrets.yaml, *.pem)
+            g = str(args["file_glob"]).lstrip("!")
+            paths.append(os.path.join(str(args.get("path") or "."), g if "/" in g else "**/" + g))
         for p in paths:
             if not p:
                 continue
@@ -651,16 +669,13 @@ def walls(pol, tool, args, ctx):
             if r:
                 return Decision("block", "wall", r, "walls.paths", True)
         if tool in FILE_WRITE_TOOLS:
-            content = str(args.get("content") or args.get("patch") or args.get("new_string") or "")
-            targets = [str(args.get("path") or args.get("file_path") or "")]
-            if tool == "patch":
-                targets += patch_files(args.get("patch"))
-            targets = [t for t in targets if t.strip()]
+            content, targets = written_by(tool, args)
             if content and not (targets and all(_text_file(t, cwd) for t in targets)):
                 names = [_written_name(t, cwd) for t in targets]
                 d = command_walls(pol, content, ctx, cwd, code=True, content=True,
                                   markup=all(MARKUP.search(n) for n in names),
-                                  redirections=all(SHELL_SCRIPT.search(n) for n in names),
+                                  redirections=content.lstrip().startswith("#!") or
+                                  all(SHELL_SCRIPT.search(n) for n in names),
                                   python=all(n.endswith((".py", ".pyw")) for n in names))
                 if d:
                     d.reason += " (in a file being written)"
@@ -865,16 +880,24 @@ def command_walls(pol, text, ctx, cwd, code=False, content=False, markup=False, 
     # a program can be renamed out of sight (a function exported by an earlier call), so the owner says yes.
     if not (shell.echo_to_ignore_file(text) or "--cached" in text):
         return None
+    # Only a secret file's name is let through to approval: a guard, configuration or startup file stays walled.
+    if shell.writes_protected(text, _protected_matcher(pol, ctx, cwd, secrets=False), untrack=False):
+        return Decision("block", "wall", "writes a guard, configuration, startup or protected file "
+                                         "(read is fine, writing is the owner's job)", "walls.write", True)
     strict = shell.bare_words(text, redirections=redirections, python=python, cwd=cwd, untrack=False)
-    r = _words_wall(pol, ctx, cwd, content, strict) or (
-        "writes a protected file" if shell.writes_protected(text, protected, untrack=False) else None)
+    r = _words_wall(pol, ctx, cwd, content, strict, secrets_only=True) or (
+        "file that holds secrets" if shell.writes_protected(text, protected, untrack=False) else None)
+    if r == "block":
+        return Decision("block", "wall", "a protected path", "walls.paths", True)
     if r:
         return Decision("approve", "secret_name", f"{r}, in git rm --cached or echo to an ignore file: approve if that "
                                                   "is all it does", "walls.paths.untrack")
     return None
 
 
-def _words_wall(pol, ctx, cwd, content, words):
+def _words_wall(pol, ctx, cwd, content, words, secrets_only=False):
+    """First wall reason for a word read as a path. secrets_only: "block" when the reason is anything but a secret
+    file's name (a protected place, another profile)."""
     for word in words:
         paths = [shell.normalize(word, cwd)]
         pattern = shell.joined(cwd, word)
@@ -882,7 +905,7 @@ def _words_wall(pol, ctx, cwd, content, words):
             paths += [shell.real(p) for p in itertools.islice(glob.iglob(pattern), 200)]
         r = next((x for x in (access_wall(p, pol, ctx, remote=not content) for p in paths) if x), None)
         if r:
-            return r
+            return "block" if secrets_only and r != "file that holds secrets" else r
     return None
 
 
@@ -964,9 +987,8 @@ def categories(pol, tool, args, ctx):
         if hit:
             found.append(("persistence", f"writes {hit} directly", "persistence_paths"))
     if tool in FILE_WRITE_TOOLS and ctx.tainted:
-        content = str(args.get("content") or args.get("patch") or args.get("new_string") or "")
-        path = str(args.get("path") or args.get("file_path") or "")
-        if content and SCRIPT_EXT.search(shell.as_named(path)):
+        content, targets = written_by(tool, args)
+        if content and any(SCRIPT_EXT.search(shell.as_named(t)) for t in targets):
             for rid, cat, rx, _ in pol.egress:
                 if rx.search(content) or rx.search(shell.unmask(content)):
                     found.append((cat, f"a script that {_describe(rid, rx, content, cat)}", f"egress.{rid}"))
@@ -1259,10 +1281,10 @@ def _decide(pol, tool, args, ctx, texts):
         if reason:
             worst = Decision(pol.action("bypass", bool(ctx.tainted)), "bypass", reason, "bypass")
     if tool in FILE_WRITE_TOOLS and ctx.tainted:
-        content = str(args.get("content") or "")
-        path = str(args.get("path") or args.get("file_path") or "")
-        if content and SCRIPT_EXT.search(shell.as_named(path)) and shell.bypass(content) and \
-                not shell.as_named(path).lower().endswith(".py"):
+        content, targets = written_by(tool, args)
+        scripts = [t for t in targets if SCRIPT_EXT.search(shell.as_named(t))]
+        if content and scripts and shell.bypass(content) and \
+                not all(shell.as_named(t).lower().endswith(".py") for t in scripts):
             worst = Decision(pol.action("bypass", True), "bypass", "a script that computes or hides what it runs, "
                              "written after reading untrusted content", "bypass.written")
     found = categories(pol, tool, args, ctx)

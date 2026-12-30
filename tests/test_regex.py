@@ -35,7 +35,10 @@ def test_031_patterns_stay_linear():
              (rules._inet_aton, "0" * 10_000 + "251.0.0.1"),
              (shell.bare_words, "cat " + "'a'<" * 30_000),
              (shell.bare_words, "".join(f"grep x f{i}\n" for i in range(6000))),
-             (shell.bare_words, "".join(f"git rm --cached f{i}\n" for i in range(2000)))]
+             (shell.bare_words, "".join(f"git rm --cached f{i}\n" for i in range(2000))),
+             (shell.redirection_targets, "cat <<A\n" * 20_000),
+             (shell.redirection_targets, "sh -c '" * 2_000 + "cat <.env"),
+             (shell.redirection_targets, "a <" + " <" * 60_000)]
     for fn, text in cases:
         start = time.monotonic()
         fn(text)

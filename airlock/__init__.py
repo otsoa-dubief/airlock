@@ -31,7 +31,7 @@ from . import shell
 
 logger = logging.getLogger(__name__)
 PLUGIN = "airlock"
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 AUTHOR = "Otsoa Dubief"
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.RLock()
@@ -802,7 +802,7 @@ def post_tool_call(tool_name="", args=None, result=None, **kwargs):
         elif tool_name in rules.COMMAND_TOOLS and tool_name != "execute_code":
             text = rules.command_text(tool_name, args)
             cwd = rules.shell.normalize(args["workdir"], ctx.cwd) if args.get("workdir") else ctx.cwd
-            written = rules.shell_written(text, rules.leading_cd(text, cwd)) if text else []
+            written = rules.command_writes(text, cwd) if text else []
             if written:
                 with _lock:
                     S.written.setdefault(session, set()).update(written)

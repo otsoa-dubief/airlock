@@ -7,6 +7,7 @@ Pure functions, no Hermes import: everything Hermes-specific is gathered by the 
 """
 from __future__ import annotations
 
+import functools
 import glob
 import ipaddress
 import itertools
@@ -304,12 +305,6 @@ def _protected_matcher(pol, ctx, cwd, secrets=True):
         return seen_raw[raw]
     protected.roots, protected.cwd = roots, cwd
     return protected
-
-
-def leading_cd(text, cwd):
-    """The working directory after a leading ``cd <path> &&`` (written in clear), else cwd."""
-    m = re.match(r"^\s*cd\s+(\"[^\"$`\\]*\"|'[^']*'|[^\s;&|<>`$\\'\"()]+)\s*&&", text or "")
-    return shell.normalize(m.group(1).strip("\"'"), cwd) if m else cwd
 
 
 def exfil_url(url, pol):
@@ -687,8 +682,15 @@ def walls(pol, tool, args, ctx):
             return None
         if args.get("workdir"):
             cwd = shell.normalize(args["workdir"], cwd)
-        code = tool == "execute_code"
-        return command_walls(pol, text, ctx, leading_cd(text, cwd), code=code, redirections=not code, python=code)
+        if tool == "execute_code":
+            return command_walls(pol, text, ctx, cwd, code=True, redirections=False, python=True)
+        worst = None
+        for folder, part in shell.folders(text, cwd):
+            d = command_walls(pol, part, ctx, folder)
+            if d and d.level == "block":
+                return d
+            worst = worst or d
+        return worst
     if tool in ATTACHING_TOOLS:
         for p in attached(args, ctx)[0]:
             r = opened_wall(p, pol, ctx)
@@ -793,6 +795,15 @@ def _downloads(words):
     if named:
         out += remote
     return [os.path.join(folder, f) if folder else f for f in out if f and f != "-"]
+
+
+def command_writes(text, cwd):
+    """The files a command line may write (see shell_written), in every folder it may run in."""
+    try:
+        parts = shell.folders(text, cwd)
+    except shell.TooManyFolders:                                  # refused before it runs, unless airlock only observes
+        parts = [(cwd, text)]
+    return list(dict.fromkeys(f for folder, part in parts for f in shell_written(part, folder)))
 
 
 def shell_written(text, cwd, depth=0):
@@ -954,15 +965,15 @@ def categories(pol, tool, args, ctx):
                     hit = pretty(n, ctx)
         elif text:
             roots = pol.persistence_paths
-            cwd = leading_cd(text, ctx.cwd)
 
-            def persistent(raw):
+            def persistent(raw, cwd):
                 cands = [m.group(0) for m in shell.cited_paths().finditer(shell.fold(raw or ""))]
                 cands += [t for t in re.split(r"[\s\"'=;&|<>(),]+", raw or "") if t] + shell.quoted_words(raw) + \
                     [(raw or "").strip()]
                 return any(any(under(n, r) for r in roots) or bool(GIT_HOOKS.search(n))
                            for c in cands for n in shell.twins(shell.normalize(c, cwd), cwd))
-            if shell.writes_protected(text, persistent):
+            if any(shell.writes_protected(part, functools.partial(persistent, cwd=folder))
+                   for folder, part in shell.folders(text, ctx.cwd)):
                 hit = "the agent's memory, skills or scheduled jobs"
         if hit:
             found.append(("persistence", f"writes {hit} directly", "persistence_paths"))
@@ -974,10 +985,11 @@ def categories(pol, tool, args, ctx):
                     found.append((cat, f"a script that {_describe(rid, rx, content, cat)}", f"egress.{rid}"))
                     break
     if text and ctx.tainted and tool != "execute_code":
-        cwd = leading_cd(text, shell.normalize(args["workdir"], ctx.cwd) if args.get("workdir") else ctx.cwd)
-        written = ctx.written | set(shell_written(text, cwd))     # written earlier, or earlier in this same line
-        ran = [a for seg in shell.segments(text) for a in _ran_files(shell.command_words(seg) or [])]
-        hit = next((a for a in ran if shell.normalize(a, cwd) in written), None) if written else None
+        cwd = shell.normalize(args["workdir"], ctx.cwd) if args.get("workdir") else ctx.cwd
+        written = ctx.written | set(command_writes(text, cwd))    # written earlier, or earlier in this same line
+        hit = next((a for folder, part in shell.folders(text, cwd) for seg in shell.segments(part)
+                    for a in _ran_files(shell.command_words(seg) or [])
+                    if shell.normalize(a, folder) in written), None) if written else None
         if hit:
             found.append(("written_script", f"runs {hit}, a file written in this session after reading untrusted "
                                             "content", "written_then_run"))
@@ -1249,7 +1261,11 @@ def _decide(pol, tool, args, ctx, texts):
     size = sum(len(t) for t in texts)
     if size > MAX_CHECKED:
         return _oversized(pol, tool, args, ctx, size)
-    d = walls(pol, tool, args, ctx)
+    try:
+        d = walls(pol, tool, args, ctx)
+    except shell.TooManyFolders:
+        return Decision("block", "bypass", "a command that changes folder too many times to follow: split the work into "
+                                           "smaller steps", "folders")
     if d:
         return d
     worst = None

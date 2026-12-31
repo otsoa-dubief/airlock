@@ -18,6 +18,7 @@ import functools
 import glob
 import itertools
 import os
+import pathlib
 import posixpath
 import re
 import shlex
@@ -49,6 +50,7 @@ class Parsed:
     ambiguous: $'...' quoting or a backslash outside quotes, or unbalanced quotes: our reading could differ from the
         shell's, so no exemption may rely on it.
     piped: for each segment, True if it reads the output of a | .
+    starts, ends: for each segment, where it starts in the text and the character that ends it ("" for the last one).
     """
     segments: list = field(default_factory=list)
     heredocs: list = field(default_factory=list)
@@ -56,6 +58,8 @@ class Parsed:
     substitution: bool = False
     ambiguous: bool = False
     piped: list = field(default_factory=list)
+    starts: list = field(default_factory=list)
+    ends: list = field(default_factory=list)
 
 
 def parse(text: str) -> Parsed:
@@ -68,11 +72,13 @@ def _parse(text: str) -> Parsed:
     p = Parsed()
     cur, pending = [], []
     quote, i, n = None, 0, len(text)
-    next_piped = [False]
+    next_piped, start = [False], 0
 
-    def cut(pipe=False):
+    def cut(end="", pipe=False):
         p.segments.append("".join(cur).strip())
         p.piped.append(next_piped[0])
+        p.starts.append(start)
+        p.ends.append(end)
         next_piped[0] = pipe
         cur.clear()
 
@@ -139,7 +145,7 @@ def _parse(text: str) -> Parsed:
                 i = m.end()
                 continue
         elif c == "\n":
-            cut()
+            cut(c)
             i += 1
             for k, quoted, delim, tabs in pending:
                 body = []
@@ -155,12 +161,13 @@ def _parse(text: str) -> Parsed:
                 if not quoted and re.search(r"[$`]", b):
                     p.evaluated = True
                     p.substitution = p.substitution or bool(re.search(r"\$\(|`", b))
-            pending = []
+            pending, start = [], i
             continue
         elif c in ";|()" or (c == "&" and not (cur and cur[-1] in "<>") and text[i + 1:i + 2] != ">"):
             if not (c == "|" and cur and cur[-1] == ">"):      # >| is a redirection, not a pipe
-                cut(c == "|" and text[i + 1:i + 2] != "|" and text[i - 1:i] != "|")
+                cut(c, c == "|" and text[i + 1:i + 2] != "|" and text[i - 1:i] != "|")
                 i += 1
+                start = i
                 continue
         cur.append(c)
         i += 1
@@ -298,9 +305,18 @@ def fold(text: str) -> str:
     return re.sub(r"\[([\w.-])\]", r"\1", t)
 
 
-def substitute_vars(text: str) -> str:
+SET_VALUE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|()]+)")
+LOOP_VALUES = re.compile(r"\b(?:for|select)[ \t]+([A-Za-z_]\w*)[ \t]+in[ \t]+([^;\n]*)")
+
+
+def assigned(text: str) -> dict:
+    """The variables a text sets in clear: {"P": "~/.ssh"} for ``P=~/.ssh && cat $P/id_rsa``."""
+    return dict(SET_VALUE.findall(text or ""))
+
+
+def substitute_vars(text: str, values: dict = None) -> str:
     """The text where ``P=<value>`` later replaces $P and ${P} (``P=~/.ssh && cat $P/id_rsa``)."""
-    values = dict(re.findall(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|()]+)", text or ""))
+    values = assigned(text) if values is None else values
     if not values:
         return text
     return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: values.get(m.group(1), m.group(0)).strip("\"'"), text)
@@ -321,6 +337,157 @@ def variants(text: str) -> list:
         if t and t not in out:
             out.append(t)
     return out
+
+
+# --- The folder a command runs in -------------------------------------------------------------------------------
+
+CD_VERBS = {"cd", "chdir", "pushd"}
+CD_BACK = re.compile(r"-|[+-]\d+|~(?:[+-]\d*|\d+)")            # cd -, pushd +1, cd ~2: a folder already visited
+# What keeps "it runs only if the cd worked" true from one command to the next: && and | (then a newline or a ().
+ONLY_IF = re.compile(r"&&[(\n]*")
+SAME_CHAIN = re.compile(r"(?:&&|\|&?)[(\n]*")
+# A command written before the cd that may run after it: a loop, a trap (a function: see renamed()).
+RUNS_AGAIN = re.compile(r"\b(?:for|while|until|select|trap)\b")
+FOLLOWED_FOLDERS, MAX_FOLDERS = 16, 64
+
+
+class TooManyFolders(ValueError):
+    """The command changes folder more times than airlock follows."""
+
+
+def folders(text: str, cwd: str) -> list:
+    """[(folder, part of the text)]: every folder a command line may run in, with what may run there. The working
+    directory, and each folder a cd or a pushd leads to, wherever it stands (first, after a ; or a newline, in
+    parentheses, in the string of a sh -c). A cd can fail or not run at all, so what follows may still run in the
+    folder before; only what a && ties to it cannot. Nothing is executed: a folder computed at run time is not known."""
+    out = list(dict.fromkeys(_folders(text or "", cwd)[0]))
+    return out or [(cwd, text or "")]
+
+
+def _folders(text, cwd, depth=0):
+    p = parse(text)
+    live = [i for i, seg in enumerate(p.segments) if seg]
+    values, moved = assigned(text), renamed(text)
+    whole = bool(values) or moved or bool(RUNS_AGAIN.search(text))
+    here, away, latest, start, nested = [cwd], [], cwd, {}, {}
+    before = ""
+    for n, i in enumerate(live):
+        seg, at = substitute_vars(p.segments[i], values), 0 if whole or not n else p.starts[i]
+        after = "".join(p.ends[i:live[n + 1] if n + 1 < len(live) else None])
+        w, first = command_words(seg) or [], (words(seg) or [""])[0]
+        found = None
+        if w and (w[0] in CD_VERBS or w[0] == "popd"):
+            bases = here if len(start) < FOLLOWED_FOLDERS else [latest, cwd]
+            visited = list(dict.fromkeys(list(start) + here + away))
+            bases = bases + [joined(cwd, os.path.expandvars(d.strip("\"'"))) for d in values.get("CDPATH", "").split(":")
+                             if d]
+            found, known = _cd_to(w, bases, visited)
+            for other in _other_values(text, p.segments[i], values, seg):
+                found = found + _cd_to(command_words(other) or w, bases, visited)[0]
+            if RUNS_AGAIN.search(text) and any(".." in a for a in w[1:]):       # a cd .. in a loop climbs further
+                found = found + [str(up) for f in found for up in pathlib.PurePosixPath(f).parents]
+            found = list(dict.fromkeys(found))
+            latest = found[0] if found else latest
+        tied = found and known and first == w[0] and not moved and not p.piped[i] and "||" not in before and \
+            ONLY_IF.fullmatch(after)
+        for f in ([] if tied else here) + (found or []):
+            start.setdefault(f, at)
+        if tied:
+            away, here = list(dict.fromkeys(away + here)), found
+        elif found:
+            here = list(dict.fromkeys(here + found))
+        if depth < 4:
+            for body in _inner_commands(text, p, i, seg, w):
+                for base in list(here):
+                    inside, end = _folders(body, base, depth + 1)
+                    nested.update(dict.fromkeys(inside))
+                    if w and w[0] == "eval":
+                        here = list(dict.fromkeys(here + end))
+        if not SAME_CHAIN.fullmatch(after):
+            here, away = list(dict.fromkeys(here + away)), []
+        if len(start) + len(nested) > MAX_FOLDERS:
+            raise TooManyFolders()
+        before = after
+    return [(f, text[at:]) for f, at in start.items()] + list(nested), here
+
+
+def _other_values(text, raw, values, seg):
+    """A cd with each other value its variable takes in the text: set twice, or by a loop (for d in a b)."""
+    if "$" not in raw:
+        return []
+    pairs = SET_VALUE.findall(text)
+    pairs += [(name, v) for name, items in LOOP_VALUES.findall(text) for v in items.split()]
+    others = dict.fromkeys(substitute_vars(raw, {**values, name: v}) for name, v in pairs[:MAX_FOLDERS])
+    return [o for o in others if o not in (raw, seg)]
+
+
+def _cd_to(w, bases, visited):
+    """(the folders a cd may lead to, whether they are all known). A variable that is not set is empty for the shell,
+    and a cd to nothing goes home."""
+    args = list(w[1:])
+    while args and (args[0] == "--" or re.fullmatch(r"-[A-Za-z@]+", args[0])):
+        args.pop(0)
+    if w[0] == "popd" or (w[0] == "pushd" and not args) or (args and CD_BACK.fullmatch(args[0])):
+        return visited, False
+    target, known = os.path.expandvars(args[0]) if args else "~", True
+    out = []
+    if re.search(r"[$`]", target):
+        target, known = EMPTY_VAR.sub("", target), False
+        out.append(joined(None, "~"))
+        if not target or re.search(r"[$`]", target):
+            return out, known
+    for base in bases:
+        path = joined(base, target)
+        out.append(posixpath.normpath(path))
+        if ".." in target:                                      # the shell goes back up the links, the disk does not
+            out.append(real(path))
+        if GLOB_CHARS.search(target) and not unc(path):
+            out += itertools.islice(glob.iglob(path), 20)
+    return out, known
+
+
+def _inner_commands(text, p, i, seg, w):
+    """The command lines a simple command hands to a shell: sh -c '...', eval, find -exec sh -c '...', $(...), a
+    heredoc read by a shell. Not those another machine or a container runs."""
+    bodies = substitution_bodies(seg)
+    stop = p.starts[i + 1] if i + 1 < len(p.starts) else len(text)
+    for m in re.finditer(r"\$\((?!\()", text[p.starts[i]:stop]):     # "$(cd "$(...)")": quotes inside quotes
+        at = p.starts[i] + m.end()
+        bodies.append(text[at:_substitution_end(text, at) - 1])
+    if w and w[0] == "eval":
+        bodies.append(" ".join(w[1:]))
+    elif w and w[0] not in ELSEWHERE and (w[0] in ("watch", "su", "runuser") or
+                                          any(os.path.basename(a) in REEVALUATING_SHELLS for a in w)):
+        bodies += [a for a in w[1:] if re.search(r"\s", a)] + [b for k, _, b in p.heredocs if k == i]
+    return [b for b in dict.fromkeys(bodies) if b.strip()]
+
+
+ELSEWHERE = {"ssh", "docker", "podman", "kubectl"}
+
+
+def _substitution_end(text, i):
+    """Where a $(...) opened just before i closes (after its parenthesis), quotes and inner $(...) read as the shell
+    does; the end of the text if it never does."""
+    stack, n = ["("], len(text)
+    while i < n and stack:
+        c, top = text[i], stack[-1]
+        if top == "'":
+            if c == "'":
+                stack.pop()
+        elif c == "\\":
+            i += 1
+        elif top == '"':
+            if c == '"':
+                stack.pop()
+            elif text.startswith("$(", i):
+                stack.append("(")
+                i += 1
+        elif c in "'\"(":
+            stack.append(c)
+        elif c == ")":
+            stack.pop()
+        i += 1
+    return i if not stack else n + 1
 
 
 # --- Paths cited in a command -----------------------------------------------------------------------------------

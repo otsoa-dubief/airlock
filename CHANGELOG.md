@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2 — 2026-12-31
+
+- Security fix (GHSA-354j-x4pr-qwpj, reported by @spolrot): `cd ~; echo x > .zshrc` wrote a startup file, and `cd
+  ~/.hermes; echo x > airlock.yaml` airlock's own policy. airlock followed a `cd` only when it came first and a `&&`
+  came right after. It now follows every `cd`, `pushd` and `popd`, wherever it stands: after a `;`, a newline or `||`,
+  after another command, in parentheses, braces, an `if` or a loop, with no folder, with an option, to `$HOME` or a
+  variable set on the line, in the string of a `bash -c` or an `eval`, in `$(...)` and in a heredoc read by a shell. A `cd`
+  can fail, so what follows a `;` is checked in the folder before as well; what a `&&` ties to it is not. The same
+  goes for the agent's memory and skills, and for files written then run.
+- A relative name written by `bash -c '...'` or a heredoc read by a shell is checked in the working directory
+  (`bash -c 'echo x > .zshrc'` from the home folder was free). Found while fixing the above.
+- A command that leads to more than 64 folders is refused, with the advice to split it.
+- Checked against a real bash on generated commands, and on real agent commands: none refused that was free before.
+
 ## 0.3.1 — 2026-12-30
 
 - Output redirections read as bash reads them. `echo x >& ~/.zshrc`, `x>&file`, `x&>file`, `a1>file` and `1<> file`

@@ -91,8 +91,11 @@ policy file: they can switch airlock off.
 - **What earlier calls changed.** Hermes keeps exported variables from one terminal call to the next. A program put
   in front of another through `PATH`, or an exported shell function, can make an ordinary command (`ls`, `grep`)
   read any file in a later call, with no secret name in sight. airlock reads each call's text: it does not follow
-  such a change across calls, nor a bare `cd` (to the home folder) or a `cd` placed after another command. Run the
-  agent where its own keys and secrets are out of reach, not only out of name.
+  such a change across calls. Run the agent where its own keys and secrets are out of reach, not only out of name.
+- **A folder computed at run time.** airlock follows every `cd`, `pushd` and `popd` written in a command, and reads
+  what comes after in each folder they may lead to. It does not know a folder that is computed (`cd "$(cat where)"`,
+  read as the home folder at most), set by another program's own option (`env -C`, `make -C`), or changed from inside
+  code (`os.chdir`) or a script that is only being written: a relative name there is read from the working directory.
 - **The content of an approved action.** When you approve a message or a push, you approve what it carries.
 - **Approval fatigue.** If every approval is accepted without reading, the guard is decoration. Keep `clean`
   conversations quiet (the defaults ask little there) so that a prompt means something.

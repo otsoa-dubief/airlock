@@ -363,3 +363,11 @@ def test_real_windows_junction(real_win, tmp_path):
     subprocess.run(["cmd", "/c", "mklink", "/J", link, home.replace("/", "\\") + "\\.aws"], check=True,
                    capture_output=True)
     assert _level(pol, ctx, "read_file", {"path": link + "\\credentials"}) == "block"
+
+
+@pytest.mark.parametrize("command", ["cd ~; echo x > .bashrc", "cd /c/Users/me\necho x > .bashrc",
+                                     "cd 'C:\\Users\\me'; echo x > .bashrc", "cd C:/Users/me/project && cd ..; echo x > .bashrc",
+                                     "cd ~/AppData/Local/hermes; echo x > airlock.yaml"])
+def test_a_write_after_a_cd(win, command):
+    pol, ctx = win
+    assert _level(pol, ctx, "terminal", {"command": command}) == "block", command

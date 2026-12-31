@@ -9,8 +9,8 @@
   variable set on the line, in the string of a `bash -c` or an `eval`, in `$(...)` and in a heredoc read by a shell. A `cd`
   can fail, so what follows a `;` is checked in the folder before as well; what a `&&` ties to it is not. The same
   goes for the agent's memory and skills, and for files written then run.
-- A relative name written by `bash -c '...'` or a heredoc read by a shell is checked in the working directory
-  (`bash -c 'echo x > .zshrc'` from the home folder was free). Found while fixing the above.
+- A relative name that a program writes in a `bash -c '...'` or a heredoc read by a shell is checked in the working
+  directory (`bash -c 'tee .zshrc'` from the home folder was free). Found while fixing the above.
 - A command that leads to more than 64 folders is refused, with the advice to split it.
 - Checked against a real bash on generated commands, and on real agent commands: none refused that was free before.
 
